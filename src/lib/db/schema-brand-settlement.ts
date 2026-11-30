@@ -21,6 +21,7 @@ export const brandSettlementSubjects = schema.table(
     companyId: uuid("company_id").notNull(),
     brandName: varchar("brand_name", { length: 100 }).notNull(),
     periodMonth: date("period_month", { mode: "string" }).notNull(),
+    bizNo: varchar("biz_no", { length: 10 }),
     updatedById: uuid("updated_by_id").notNull(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
   },

@@ -46,6 +46,21 @@ export interface OcrFields {
   confidence: "high" | "medium" | "low";
   /** 특이사항 한 줄 (손글씨, 여러 금액 중 고른 근거 등) */
   note: string;
+  /**
+   * 브랜드 정산서 OCR(purpose=settlement)에서만. 정산서는 「정산 금액」과 실제 「지급 금액」이 다를 수 있어
+   * (선급금 차감·세금계산서 금액 기준 지급 등) 지급 금액을 따로 읽는다. 계좌는 끝자리만 적힌 경우가 많다.
+   */
+  settlement?: {
+    supplierName: string | null;
+    /** 공급하는 자 사업자등록번호, 숫자 10자리로 정리. 못 읽으면 null */
+    supplierBizNo: string | null;
+    /** 실제로 이체할 금액(원). 없으면 null */
+    payoutAmount: number | null;
+    /** 정산 대상 월 YYYY-MM */
+    settlementMonth: string | null;
+    /** 계좌번호가 끝자리만 보이면 그 숫자 */
+    accountTail: string | null;
+  };
   /** 발행 요청용 OCR에서만 추출한 공급받는 자와 계산서 내용. */
   taxInvoice?: {
     buyerName: string | null;

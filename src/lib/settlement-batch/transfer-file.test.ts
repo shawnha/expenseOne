@@ -42,6 +42,13 @@ describe("planTransfer", () => {
   });
 });
 
+describe("은행 표기", () => {
+  it("직접 입력한 줄임말도 코드로 바꾼다", () => {
+    const plan = planTransfer([row({ bankName: "국민" }), row({ brandName: "B", bankName: "지역농협" }), row({ brandName: "C", bankName: "하나 은행" })], "");
+    assert.deepEqual(plan.lines.map((l) => l.bankCode), ["004", "012", "081"]);
+  });
+});
+
 describe("buildTransferXls", () => {
   it("머리글 한 줄 + 8열, 계좌는 문자 칸", async () => {
     const bytes = await buildTransferXls(planTransfer([row()], "메모"), "한아원파트너스");
@@ -50,6 +57,8 @@ describe("buildTransferXls", () => {
     const aoa = XLSX.utils.sheet_to_json<unknown[]>(sheet, { header: 1, raw: true });
     assert.deepEqual(aoa[0], [...TRANSFER_HEADER]);
     assert.deepEqual(aoa[1], ["003", "03250270404013", 143028, "주식회사 니코트", "", "", "한아원파트너스", "메모 니코트"]);
+    const withBiz = XLSX.read(await buildTransferXls(planTransfer([row({ bizNo: "7618600832" })], "m"), "r"), { type: "buffer" });
+    assert.equal(withBiz.Sheets[withBiz.SheetNames[0]]["E2"].v, "7618600832");
     assert.equal(sheet["B2"].t, "s");
     assert.equal(sheet["C2"].t, "n");
   });

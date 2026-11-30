@@ -39,6 +39,19 @@ export const TAX_INVOICE_OCR_PROMPT = `이 문서는 한국 회사가 매출 세
 - amount_includes_vat: total_amount가 부가세 포함이면 yes, 별도이면 no, 알 수 없으면 unknown. currency: ISO 통화 코드, 원화가 명시되면 KRW.
 - doc_type: 문서 종류. text_top: 글자 윗부분 방향 up, right, down, left. confidence: high, medium, low. note: 추출이 불명확한 이유만 한 줄.`;
 
+export const SETTLEMENT_OCR_PROMPT = `이 문서는 한국 회사가 입점 브랜드(공급사)에 돈을 보내기 전에 확인하는 월별 정산서입니다. 문서에 명시된 값만 읽으세요. 없는 값은 추측하지 말고 null.
+- supplier_name / supplier_biz_no: 「공급하는 자」(돈을 받는 브랜드·공급사)의 상호와 사업자등록번호. 「공급받는자」(우리 회사)의 값은 절대 쓰지 마세요.
+- payout_amount: 실제로 이체할 금액. 「지급 금액」·「입금 금액」·「송금액」처럼 지급용으로 적힌 값을 우선하고, 그런 표기가 없을 때만 최종 정산 금액. 「정산 금액」과 「지급 금액」이 다르면 반드시 지급 금액. 숫자만, 마이너스 없이.
+- total_amount: 문서의 최종 정산 금액(부가세 포함), 숫자.
+- supply_amount / vat_amount: 합계의 공급가액·부가세가 따로 있으면 각각.
+- amount_includes_vat: yes / no / unknown. currency: ISO 통화 코드.
+- settlement_month: 정산 대상 월 YYYY-MM (예: "2026년 10월분" → 2026-10).
+- date: 문서 작성일 YYYY-MM-DD.
+- bank_name / account_holder: 지급 계좌의 은행 이름과 예금주, 표기 그대로(예: "지역농축협(한반도농협)").
+- account_number: 계좌번호 전체가 보일 때만 표기 그대로. 끝자리만 보이면 null로 두고 account_tail에 그 숫자.
+- account_tail: "끝자리 329"처럼 일부만 보이는 경우 그 숫자. 전체가 보이면 null.
+- doc_type: 문서 종류(정산서면 기타). text_top: 글자 윗부분 방향 up/right/down/left. confidence: high/medium/low. note: 지급 금액이 정산 금액과 다른 이유 등 특이사항 한 줄.`;
+
 export const ocrModelSchema = z.object({
   doc_type: z.enum(OCR_DOC_TYPES).catch("기타"),
   merchant_name: z.string().nullable(),
@@ -71,6 +84,35 @@ export const taxInvoiceModelSchema = ocrModelSchema.pick({
   items: z.string().nullable(),
   supply_date: z.string().nullable(),
 });
+
+export const settlementModelSchema = ocrModelSchema.omit({ merchant_name: true, card_last4: true }).extend({
+  supplier_name: z.string().nullable(),
+  supplier_biz_no: z.string().nullable(),
+  payout_amount: z.number().nullable(),
+  settlement_month: z.string().nullable(),
+  account_tail: z.string().nullable(),
+});
+
+/** 사업자등록번호를 숫자 10자리로. 자리 수가 안 맞으면 null(틀린 번호를 채우지 않는다). */
+export function normalizeBizNo(raw: string | null): string | null {
+  const digits = (raw ?? "").replace(/\D/g, "");
+  return digits.length === 10 ? digits : null;
+}
+
+export function toSettlementOcrFields(output: z.infer<typeof settlementModelSchema>): OcrFields {
+  const payout = output.payout_amount !== null && Number.isFinite(output.payout_amount) ? Math.abs(output.payout_amount) : null;
+  const tail = (output.account_tail ?? "").replace(/\D/g, "");
+  return {
+    ...toOcrFields({ ...output, merchant_name: output.supplier_name, card_last4: null }),
+    settlement: {
+      supplierName: output.supplier_name,
+      supplierBizNo: normalizeBizNo(output.supplier_biz_no),
+      payoutAmount: payout,
+      settlementMonth: output.settlement_month && /^20\d{2}-(0[1-9]|1[0-2])$/.test(output.settlement_month) ? output.settlement_month : null,
+      accountTail: tail.length >= 2 && tail.length <= 8 ? tail : null,
+    },
+  };
+}
 
 export function toTaxInvoiceOcrFields(output: z.infer<typeof taxInvoiceModelSchema>): OcrFields {
   return {

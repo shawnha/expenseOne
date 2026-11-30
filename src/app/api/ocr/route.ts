@@ -9,7 +9,8 @@ const engines = new Map<string, ReturnType<typeof createOcrEngine>>();
 function getEngine(request: Request) {
   const apiKey = process.env.ANTHROPIC_API_KEY;
   if (!apiKey) return null;
-  const purpose = new URL(request.url).searchParams.get("purpose") === "tax-invoice" ? "tax-invoice" : undefined;
+  const requested = new URL(request.url).searchParams.get("purpose");
+  const purpose = requested === "tax-invoice" || requested === "settlement" ? requested : undefined;
   const key = purpose ?? "expense";
   const cached = engines.get(key);
   if (cached) return cached;
