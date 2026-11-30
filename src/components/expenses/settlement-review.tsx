@@ -1,6 +1,6 @@
 import Link from "next/link";
 import { notFound, redirect } from "next/navigation";
-import { ChevronDown, Search } from "lucide-react";
+import { ChevronDown, ChevronLeft, ChevronRight, Search } from "lucide-react";
 import { z } from "zod";
 import { getCurrentUser } from "@/lib/api-utils";
 import { getExpenses } from "@/services/expense.service";
@@ -23,6 +23,12 @@ const statusStyle = {
   CANCELLED: "glass-badge-gray",
 };
 const formatDate = (value: string) => value.replace(/-/g, ".");
+/** "2026-10" + 1 → "2026-11" */
+function shiftMonth(month: string, delta: number) {
+  const [y, m] = month.split("-").map(Number);
+  const d = new Date(Date.UTC(y, m - 1 + delta, 1));
+  return `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, "0")}`;
+}
 
 const labelClass = "grid min-w-0 gap-1.5 text-sm font-medium leading-5 text-[var(--apple-label)]";
 const filterControl = "h-10 w-full min-w-0 rounded-xl border border-[var(--glass-border)] bg-[var(--glass-bg-subtle)] px-3 py-0 text-base font-normal leading-5 outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 md:text-sm";
@@ -40,9 +46,12 @@ export async function SettlementReview({ params }: {
   if (companyId && !company) notFound();
 
   const isAdmin = viewer.role === "ADMIN";
-  const showRequests = isAdmin && params.scope !== "registered";
+  // 관리자도 브랜드 정산이 먼저(2026-11-30 요청). 전체 입금요청은 옆 탭.
+  const showRequests = isAdmin && params.scope === "requests";
   const search = typeof params.search === "string" ? params.search.trim().slice(0, 100) : "";
-  const month = settlementMonthSchema.safeParse(params.month).data ?? currentSettlementMonth();
+  // 브랜드 정산은 지난달 것을 이번 달에 보낸다 — 달을 안 골랐으면 정산은 지난달, 입금요청은 이번 달.
+  const month = settlementMonthSchema.safeParse(params.month).data
+    ?? (showRequests ? currentSettlementMonth() : shiftMonth(currentSettlementMonth(), -1));
   const page = z.coerce.number().int().min(1).max(10000).safeParse(params.page).data ?? 1;
   const [year, monthNumber] = month.split("-").map(Number);
   const lastDay = new Date(Date.UTC(year, monthNumber, 0)).getUTCDate();
@@ -57,8 +66,8 @@ export async function SettlementReview({ params }: {
   const total = requests?.meta.total ?? review?.total ?? 0;
   const totalPages = requests?.meta.totalPages ?? review?.totalPages ?? 0;
 
-  const href = (scope: "requests" | "registered") => {
-    const query = new URLSearchParams({ view: "settlements", scope, month });
+  const href = (scope: "requests" | "registered", targetMonth = month) => {
+    const query = new URLSearchParams({ view: "settlements", scope, month: targetMonth });
     if (companyId) query.set("company", companyId);
     return `/expenses?${query}`;
   };
@@ -72,10 +81,21 @@ export async function SettlementReview({ params }: {
       <section aria-label="정산 확인" className="flex flex-col gap-4">
         {isAdmin && (
           <nav aria-label="정산 조회 범위" className="flex w-fit max-w-full gap-1 rounded-full bg-[var(--apple-tertiary-system-fill)] p-1">
-            <SettlementTab href={href("requests")} active={showRequests}>입금요청</SettlementTab>
-            <SettlementTab href={href("registered")} active={!showRequests}>등록된 정산</SettlementTab>
+            <SettlementTab href={href("registered")} active={!showRequests}>브랜드 정산</SettlementTab>
+            <SettlementTab href={href("requests")} active={showRequests}>전체 입금요청</SettlementTab>
           </nav>
         )}
+        <nav aria-label="월 이동" className="flex items-center gap-2">
+          <Link href={href(showRequests ? "requests" : "registered", shiftMonth(month, -1))} prefetch={false} aria-label="이전 달"
+            className="inline-flex size-11 items-center justify-center rounded-full text-[var(--apple-blue)] hover:bg-[var(--apple-tertiary-system-fill)] sm:size-9">
+            <ChevronLeft aria-hidden="true" className="size-5" />
+          </Link>
+          <p className="min-w-[7.5rem] text-center text-headline font-semibold tabular-nums text-[var(--apple-label)]">{year}년 {monthNumber}월</p>
+          <Link href={href(showRequests ? "requests" : "registered", shiftMonth(month, 1))} prefetch={false} aria-label="다음 달"
+            className="inline-flex size-11 items-center justify-center rounded-full text-[var(--apple-blue)] hover:bg-[var(--apple-tertiary-system-fill)] sm:size-9">
+            <ChevronRight aria-hidden="true" className="size-5" />
+          </Link>
+        </nav>
         <form action="/expenses" data-settlement-filters
           className="grid grid-cols-1 items-end gap-2.5 sm:grid-cols-[minmax(8rem,1fr)_minmax(8rem,0.8fr)_minmax(10rem,1.25fr)_auto]">
           <input type="hidden" name="view" value="settlements" />
