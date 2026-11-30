@@ -64,13 +64,23 @@ export interface DraftValues {
   brandName: string; bankName: string; accountHolder: string; accountNumber: string; amount: string; bizNo: string;
 }
 
-/** OCR 결과를 줄에 합친다. 직원이 만진 칸(touched)과 OCR 가 못 읽은 빈 값은 건드리지 않는다. */
+/**
+ * OCR 결과를 줄에 합친다. 직원이 만진 칸(touched)과 OCR 가 못 읽은 빈 값은 건드리지 않는다.
+ * 예외: 줄에 이미 있던 계좌(「지난 정산 불러오기」 등)가 정산서 끝자리와 다르면 그 계좌는 비운다 —
+ * 틀린 계좌로 돈이 나가지 않게. 직원이 직접 친 계좌면 남기고 accountConflict 로 알린다.
+ */
 export function mergeDraft(
   row: Pick<DraftValues, DraftField>,
-  draft: Pick<DraftValues, DraftField>,
+  draft: Pick<DraftValues, DraftField> & { accountTail?: string },
   touched: ReadonlySet<DraftField>,
-): Partial<Record<DraftField, string>> {
-  const patch: Partial<Record<DraftField, string>> = {};
+): Partial<Record<DraftField, string>> & { accountConflict?: boolean } {
+  const patch: Partial<Record<DraftField, string>> & { accountConflict?: boolean } = {};
+  const tail = draft.accountTail ?? "";
+  const current = row.accountNumber.replace(/\D/g, "");
+  if (tail && current && !current.endsWith(tail) && !draft.accountNumber) {
+    if (touched.has("accountNumber")) patch.accountConflict = true;
+    else patch.accountNumber = "";
+  }
   for (const f of DRAFT_FIELDS) {
     if (touched.has(f)) continue;
     const next = f === "bizNo" ? bizNoDigits(draft.bizNo) : (draft[f] ?? "");

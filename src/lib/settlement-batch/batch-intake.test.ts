@@ -62,3 +62,22 @@ describe("commonCategory", () => {
     assert.equal(commonCategory([{}]), null);
   });
 });
+
+describe("mergeDraft 계좌 끝자리", () => {
+  const base = { brandName: "쿠자", bankName: "KB국민은행", accountHolder: "주식회사 케이즈", accountNumber: "43391007112804", amount: "", bizNo: "" };
+  const draft = { brandName: "쿠자", bankName: "하나은행", accountHolder: "주식회사 케이즈", accountNumber: "", amount: "384750", bizNo: "5678101840", accountTail: "999" };
+  it("불러온 계좌가 끝자리와 다르면 비운다", () => {
+    const p = mergeDraft(base, draft, new Set());
+    assert.equal(p.accountNumber, "");
+    assert.equal(p.accountConflict, undefined);
+  });
+  it("직접 친 계좌는 남기고 알린다", () => {
+    const p = mergeDraft(base, draft, new Set(["accountNumber"] as const));
+    assert.equal(p.accountNumber, undefined);
+    assert.equal(p.accountConflict, true);
+  });
+  it("끝자리가 맞으면 그대로", () => {
+    const p = mergeDraft(base, { ...draft, accountTail: "804" }, new Set());
+    assert.equal(p.accountNumber, undefined);
+  });
+});

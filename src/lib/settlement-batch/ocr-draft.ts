@@ -24,6 +24,8 @@ export interface SettlementDraft {
   accountNumber: string;
   amount: string;
   bizNo: string;
+  /** 정산서에 적힌 계좌 끝자리(있을 때만). 줄에 이미 있던 계좌와 맞춰 볼 때 쓴다. */
+  accountTail: string;
   /** 직원이 꼭 봐야 하는 차이·빈칸 */
   warnings: string[];
 }
@@ -114,5 +116,5 @@ export function draftFromSettlementOcr(input: {
   }
   if (fields.confidence === "low") warnings.push("정산서를 흐리게 읽었어요. 값을 한 번 더 확인해주세요.");
 
-  return { brandName, bankName, accountHolder, accountNumber, amount, bizNo, warnings };
+  return { brandName, bankName, accountHolder, accountNumber, amount, bizNo, accountTail: tail, warnings };
 }

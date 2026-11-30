@@ -288,9 +288,13 @@ export default function SettlementBatchForm({ initialCompanies, myCategories }: 
     }
     const draft = draftFromSettlementOcr({ fileName: job.file.name, fields: result.fields, previous, month: job.month });
     const touched = touchedRef.current.get(job.key) ?? new Set<DraftField>();
-    setRows((rs) => rs.map((r) => (r.key !== job.key ? r : {
-      ...r, ...mergeDraft(r, draft, touched), status: "idle", scan: undefined, warnings: draft.warnings.length ? draft.warnings : undefined,
-    })));
+    setRows((rs) => rs.map((r) => {
+      if (r.key !== job.key) return r;
+      const { accountConflict, ...merged } = mergeDraft(r, draft, touched);
+      const warnings = [...draft.warnings];
+      if (accountConflict) warnings.push(`입력한 계좌번호가 정산서 끝자리(${draft.accountTail})와 달라요. 확인해주세요.`);
+      return { ...r, ...merged, status: "idle", scan: undefined, warnings: warnings.length ? warnings : undefined };
+    }));
   }
 
   function pumpOcr() {
@@ -363,7 +367,11 @@ export default function SettlementBatchForm({ initialCompanies, myCategories }: 
       </div>
 
       <section className="glass space-y-4 p-4 sm:p-5" aria-label="공통 정보">
-        <CompanySelector value={companyId} onChange={(id) => setCompanyId(id)} initialCompanies={initialCompanies} />
+        <CompanySelector value={companyId} initialCompanies={initialCompanies} onChange={(id) => {
+          // 읽는 중에 법인을 바꾸면 다른 법인의 지난 계좌로 채운 줄이 새 법인으로 올라갈 수 있다
+          if (rowsRef.current.some((r) => r.status === "reading")) { toast.error("정산서를 다 읽은 뒤에 법인을 바꿔주세요."); return; }
+          setCompanyId(id);
+        }} />
         <div className="grid gap-4 sm:grid-cols-2">
           <label className={fieldLabel}>
             정산월
