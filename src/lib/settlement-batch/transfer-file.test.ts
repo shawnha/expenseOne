@@ -11,8 +11,11 @@ const row = (over: Partial<TransferSource> = {}): TransferSource => ({
 });
 
 describe("planTransfer", () => {
-  it("은행 목록 전부에 코드가 있다", () => {
-    for (const bank of BANK_LIST) assert.match(TRANSFER_BANK_CODES[bank], /^\d{3}$/, bank);
+  it("은행 목록 전부에 코드가 있다(공식 표에 없는 수출입은행만 빼고)", () => {
+    for (const bank of BANK_LIST) {
+      if (bank === "한국수출입은행") assert.equal(TRANSFER_BANK_CODES[bank], undefined);
+      else assert.match(TRANSFER_BANK_CODES[bank] ?? "", /^\d{3}$/, bank);
+    }
   });
   it("지역농축협은 농협은행과 다른 코드", () => {
     assert.equal(TRANSFER_BANK_CODES["지역농축협"], "012");

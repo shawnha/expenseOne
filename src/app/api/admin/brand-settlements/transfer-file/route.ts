@@ -39,14 +39,16 @@ export async function GET(request: NextRequest) {
     const [target] = await db.select({ name: companies.name, slug: companies.slug }).from(companies).where(eq(companies.id, company));
     if (!target) return errorResponse("NOT_FOUND", "법인을 찾을 수 없습니다.");
 
-    const statuses: ExpenseStatus[] = include === "pending" ? ["APPROVED", "SUBMITTED"] : ["APPROVED"];
-    const rows = await getSettlementTransferRows({ month, companyId: company, statuses });
+    // 대기 건수는 「승인된 요청만」일 때도 알려줘야 하므로 둘 다 읽고 여기서 거른다.
+    const all = await getSettlementTransferRows({ month, companyId: company, statuses: ["APPROVED", "SUBMITTED"] });
+    const allowed: ExpenseStatus[] = include === "pending" ? ["APPROVED", "SUBMITTED"] : ["APPROVED"];
+    const rows = all.filter((r) => allowed.includes(r.status));
     const memoPrefix = `브랜드${Number(month.slice(5))}월정산`;
     const plan = planTransfer(rows, memoPrefix);
     const headers = { "Cache-Control": "private, no-store" };
 
     if (preview) {
-      const pending = rows.filter((r) => r.status === "SUBMITTED").length;
+      const pending = all.filter((r) => r.status === "SUBMITTED").length;
       return NextResponse.json({ data: { count: plan.lines.length, total: plan.total, pending, skipped: plan.skipped } }, { headers });
     }
     if (plan.lines.length === 0) return errorResponse("NOT_FOUND", "파일에 넣을 정산 요청이 없습니다.");
