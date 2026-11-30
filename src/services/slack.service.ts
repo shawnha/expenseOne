@@ -398,6 +398,55 @@ export async function notifySlackCorporateCard(params: {
 }
 
 /**
+ * 법카 묶음(여러 결제를 한 번에) → 묶음 한 번만 올린다. 다시 올려 건수가 늘면 예전 메시지를 지우고 새로 올린다.
+ */
+export async function notifySlackCardBundle(params: {
+  submitterEmail: string;
+  submitterName: string;
+  title: string;
+  count: number;
+  total: number;
+  category: string;
+  firstDate: string | null;
+  lastDate: string | null;
+  bundleUrl: string;
+  companyId?: string | null;
+  previous?: {
+    slackMessageTs: string | null;
+    slackChannelId: string | null;
+    mirrorSlackMessageTs: string | null;
+    mirrorSlackChannelId: string | null;
+  } | null;
+}): Promise<SlackPostResult> {
+  const companyName = await getCompanyName(params.companyId);
+  const period = params.firstDate && params.lastDate
+    ? params.firstDate === params.lastDate
+      ? params.firstDate.replace(/-/g, ".")
+      : `${params.firstDate.replace(/-/g, ".")} ~ ${params.lastDate.replace(/-/g, ".")}`
+    : null;
+  const posted = await sendToTargets({
+    companyId: params.companyId,
+    submitterEmail: params.submitterEmail,
+    submitterName: params.submitterName,
+    buildText: (mention) => {
+      const lines = [`💳 ${mention} 법카사용 묶음이 등록되었습니다`];
+      if (companyName) lines.push(`• 회사: ${companyName}`);
+      lines.push(
+        `• 제목: ${params.title}`,
+        `• 결제: ${params.count}건 · 합계 ${formatExpenseAmount(params.total, "KRW", null)}`,
+        `• 카테고리: ${getCategoryLabel(params.category)}`,
+      );
+      if (period) lines.push(`• 결제일: ${period}`);
+      lines.push(`<${params.bundleUrl}|묶음 보기>`);
+      return lines.join("\n");
+    },
+  });
+  // 새 메시지가 올라간 뒤에 예전 것을 지운다(새로 올리기가 실패하면 예전 것이라도 남게)
+  if (params.previous && (posted.primary || posted.mirror)) await deletePostedMessages(params.previous);
+  return posted;
+}
+
+/**
  * 입금요청 제출 → 제출자 멘션 + 상세 정보
  */
 /**

@@ -7,8 +7,10 @@ import { PendingSection, RestListHeading } from "@/components/expenses/pending-s
 import { getCachedCurrentUser } from "@/lib/supabase/cached";
 import { expenseListPeriod } from "@/lib/expenses/list-period";
 import { getExpenses } from "@/services/expense.service";
+import { getBundleSummary } from "@/services/expense-bundle.service";
+import { BundleHeader } from "@/components/expenses/bundle-header";
 import { AdminCompanyFilter } from "@/components/admin/company-filter";
-import type { ExpenseQueryInput } from "@/lib/validations/expense";
+import { expenseQuerySchema, type ExpenseQueryInput } from "@/lib/validations/expense";
 
 interface AdminExpensesPageProps {
   searchParams: Promise<Record<string, string | string[] | undefined>>;
@@ -47,7 +49,8 @@ async function getAdminExpensesData(searchParams: Record<string, string | string
   const page = Math.max(1, parseInt(pageStr, 10) || 1);
 
   // 상태를 직접 고르면 나누지 않고 예전처럼 한 목록으로 보여 준다.
-  const splitPending = !status;
+  const bundle = expenseQuerySchema.shape.bundle.safeParse(searchParams.bundle).data;
+  const splitPending = !status && !bundle;
   const filters: Omit<ExpenseQueryInput, "page" | "limit"> & { includeRemainingPaymentDates: boolean } = {
     startDate,
     endDate,
@@ -68,6 +71,8 @@ async function getAdminExpensesData(searchParams: Record<string, string | string
         limit: PAGE_SIZE,
         status: status as "SUBMITTED" | "APPROVED" | "REJECTED" | "CANCELLED" | undefined,
         pending: splitPending ? "exclude" : undefined,
+        // 묶음은 한 줄로 접어 보인다. 묶음을 펼쳐 볼 때(bundle)는 접지 않는다.
+        ...(bundle ? { bundle } : { collapseBundles: true as const }),
       },
       user.id,
       user.role,
@@ -100,6 +105,7 @@ async function getAdminExpensesData(searchParams: Record<string, string | string
     remainingPaymentApproved: item.remainingPaymentApproved ?? false,
     remainingPaymentDates: item.remainingPaymentDates,
     dueDate: item.dueDate ?? null,
+    bundle: item.bundle ?? null,
   });
   const expenses = result.data.map(toRow);
 
@@ -108,13 +114,15 @@ async function getAdminExpensesData(searchParams: Record<string, string | string
     meta: { page: result.meta.page, totalPages: result.meta.totalPages, total: result.meta.total },
     pending: pendingResult ? { expenses: pendingResult.data.map(toRow), total: pendingResult.meta.total } : null,
     splitPending,
+    bundle,
     currentUserId: user.id,
   };
 }
 
 export default async function AdminExpensesPage({ searchParams }: AdminExpensesPageProps) {
   const resolvedParams = await searchParams;
-  const { expenses, meta, pending, splitPending, currentUserId } = await getAdminExpensesData(resolvedParams);
+  const { expenses, meta, pending, splitPending, bundle: bundleId, currentUserId } = await getAdminExpensesData(resolvedParams);
+  const bundleSummary = bundleId ? await getBundleSummary(bundleId) : null;
   const hasPending = (pending?.expenses.length ?? 0) > 0;
 
   return (
@@ -128,6 +136,8 @@ export default async function AdminExpensesPage({ searchParams }: AdminExpensesP
           </p>
         </div>
       </div>
+
+      {bundleId && <BundleHeader summary={bundleSummary} backHref="/admin/expenses" />}
 
       {/* Company Filter */}
       <Suspense fallback={null}>

@@ -11,6 +11,8 @@ import { Plus, Repeat } from "lucide-react";
 import { getCachedCurrentUser } from "@/lib/supabase/cached";
 import { expenseListPeriod } from "@/lib/expenses/list-period";
 import { getCompanyExpenses, getExpenses } from "@/services/expense.service";
+import { getBundleSummary } from "@/services/expense-bundle.service";
+import { BundleHeader } from "@/components/expenses/bundle-header";
 import { getSettlementCompanies } from "@/services/brand-settlement.service";
 import { expenseQuerySchema, type ExpenseQueryInput } from "@/lib/validations/expense";
 
@@ -40,7 +42,8 @@ async function getExpensesData(
   const page = Math.max(1, parseInt(pageStr, 10) || 1);
 
   // 상태를 직접 고르면 나누지 않고 예전처럼 한 목록으로 보여 준다.
-  const splitPending = !status && !companyView;
+  const bundle = expenseQuerySchema.shape.bundle.safeParse(searchParams.bundle).data;
+  const splitPending = !status && !companyView && !bundle;
   const filters: Omit<ExpenseQueryInput, "page" | "limit"> & { includeRemainingPaymentDates: boolean } = {
     startDate,
     endDate,
@@ -55,7 +58,15 @@ async function getExpensesData(
 
   const QUERY_TIMEOUT_MS = 8000;
   let timer: ReturnType<typeof setTimeout> | undefined;
-  const listQuery = { ...filters, page, limit: PAGE_SIZE, status, pending: splitPending ? "exclude" as const : undefined };
+  const listQuery = {
+    ...filters,
+    page,
+    limit: PAGE_SIZE,
+    status,
+    pending: splitPending ? "exclude" as const : undefined,
+    // 묶음은 한 줄로 접어 보인다. 묶음을 펼쳐 볼 때(bundle)는 접지 않는다.
+    ...(bundle ? { bundle } : { collapseBundles: true as const }),
+  };
   const [result, pendingResult] = await Promise.race([
     Promise.all([
       companyView ? getCompanyExpenses(listQuery, user.id) : getExpenses(listQuery, user.id, user.role),
@@ -108,6 +119,7 @@ async function getExpensesData(
     remainingPaymentApproved: item.remainingPaymentApproved ?? false,
     remainingPaymentDates: item.remainingPaymentDates,
     dueDate: item.dueDate ?? null,
+    bundle: item.bundle ?? null,
   });
   const expenses = result.data.map(toRow);
 
@@ -116,6 +128,7 @@ async function getExpensesData(
     meta: { page: result.meta.page, totalPages: result.meta.totalPages, total: result.meta.total },
     pending: pendingResult ? { expenses: pendingResult.data.map(toRow), total: pendingResult.meta.total } : null,
     splitPending,
+    bundle,
   };
 }
 
@@ -128,7 +141,8 @@ export default async function ExpensesPage({ searchParams }: ExpensesPageProps) 
   const companyView = resolvedParams.view === "company";
   const companyOptions = companyView ? await getSettlementCompanies(user.id) : undefined;
   if (companyOptions?.length === 0) notFound();
-  const { expenses, meta, pending, splitPending } = await getExpensesData(resolvedParams, user, companyView);
+  const { expenses, meta, pending, splitPending, bundle: bundleId } = await getExpensesData(resolvedParams, user, companyView);
+  const bundleSummary = bundleId ? await getBundleSummary(bundleId) : null;
   const currentUserId = user.id;
   const hasPending = (pending?.expenses.length ?? 0) > 0;
 
@@ -163,6 +177,8 @@ export default async function ExpensesPage({ searchParams }: ExpensesPageProps) 
       <Suspense fallback={null}>
         {companyView ? <ExpenseReviewNavigation view="company" /> : <SettlementReviewLink userId={currentUserId} />}
       </Suspense>
+
+      {bundleId && <BundleHeader summary={bundleSummary} backHref={companyView ? "/expenses?view=company" : "/expenses"} />}
 
       {/* Filters */}
       <Suspense fallback={<div className="h-10 animate-pulse rounded-xl glass-subtle" />}>

@@ -13,13 +13,14 @@ import {
 } from "lucide-react";
 import { getCachedCurrentUser } from "@/lib/supabase/cached";
 import { getExpenseById } from "@/services/expense.service";
+import { getBundleForExpense } from "@/services/expense-bundle.service";
 import { cn } from "@/lib/utils";
 import {
   formatAmount,
   formatFileSize,
   DOCUMENT_TYPE_OPTIONS,
 } from "@/lib/validations/expense-form";
-import { getCategoryLabel, formatExpenseAmount } from "@/lib/utils/expense-utils";
+import { getCategoryLabel, formatExpenseAmount, formatKRW } from "@/lib/utils/expense-utils";
 
 import { BackToListButton } from "@/components/expenses/back-to-list-button";
 import { Breadcrumb } from "@/components/layout/breadcrumb";
@@ -220,7 +221,11 @@ export default async function ExpenseDetailPage({
   const isRefund = expense.type === "REFUND";
 
   // 법카 정기 결제(0031). 표가 아직 없으면 null 이라 아무것도 안 보인다.
-  const subscriptionTitle = isCorporateCard ? await getExpenseSubscriptionTitle(expense.id) : null;
+  const [subscriptionTitle, bundle] = await Promise.all([
+    isCorporateCard ? getExpenseSubscriptionTitle(expense.id) : Promise.resolve(null),
+    // 묶음 표가 아직 없거나 읽기에 실패해도 상세 화면은 그대로 보여 준다.
+    isCorporateCard ? getBundleForExpense(expense.id).catch(() => null) : Promise.resolve(null),
+  ]);
   const canToggleSubscription =
     isCorporateCard &&
     (isOwner || userRole === "ADMIN") &&
@@ -642,6 +647,18 @@ export default async function ExpenseDetailPage({
           </div>
         )}
       </div>
+
+      {bundle && (
+        <Link
+          href={`${userRole === "ADMIN" ? "/admin/expenses" : "/expenses"}?bundle=${bundle.id}`}
+          className="glass flex min-h-11 items-center justify-between gap-3 px-5 py-3 text-footnote transition-colors apple-press animate-card-enter stagger-1"
+        >
+          <span className="min-w-0 break-words text-[var(--apple-label)]">
+            묶음 · {bundle.title} · {bundle.count}건 합계 {formatKRW(bundle.total)}
+          </span>
+          <span className="shrink-0 font-medium text-[var(--apple-blue)]">묶음 보기</span>
+        </Link>
+      )}
 
       {/* Status timeline */}
       <div className="glass p-6 animate-card-enter stagger-2">

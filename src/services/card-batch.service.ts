@@ -10,6 +10,10 @@
 import { and, eq, sql } from "drizzle-orm";
 import { db } from "@/lib/db";
 import { expenses, gowidTransactions } from "@/lib/db/schema";
+import { expenseBundleItems, expenseBundles } from "@/lib/db/schema-expense-bundle";
+import { notifySlackCardBundle } from "@/services/slack.service";
+import { sendPushToAdmins } from "@/services/push.service";
+import { formatExpenseAmount } from "@/lib/utils/expense-utils";
 import { createExpenseSchema } from "@/lib/validations/expense";
 import { createExpense } from "@/services/expense.service";
 import { companies } from "@/lib/db/schema";
@@ -231,6 +235,8 @@ export async function createCardBatch(user: BatchUser, req: CardBatchRequest): P
     .limit(1);
   if (!company) throw new AppError("VALIDATION_ERROR", "선택한 회사를 찾을 수 없습니다.");
 
+  const bundle = req.bundle ? await openBundle(user, req.companyId, req.bundle) : null;
+
   const startedAt = Date.now();
   const results: CardBatchItemResult[] = [];
   // 한 건씩 — 슬랙 게시가 한꺼번에 몰리지 않게, 그리고 한 건 실패가 다른 건을 막지 않게.
@@ -255,6 +261,8 @@ export async function createCardBatch(user: BatchUser, req: CardBatchRequest): P
         .where(and(eq(gowidTransactions.id, item.gowidTxId), eq(gowidTransactions.userId, user.id)))
         .limit(1);
       if (mine?.expenseId) {
+        // 끊긴 묶음을 다시 보낸 경우 — 묶음에 아직 없으면 넣는다(다른 묶음에 든 비용은 옮기지 않는다)
+        if (bundle) await addToBundle(bundle.id, mine.expenseId);
         results.push({ gowidTxId: item.gowidTxId, ok: true, expenseId: mine.expenseId });
       } else {
         results.push({ gowidTxId: item.gowidTxId, ok: false, message: "이미 올라갔거나 찾을 수 없는 결제입니다." });
@@ -286,7 +294,7 @@ export async function createCardBatch(user: BatchUser, req: CardBatchRequest): P
 
     let expenseId: string;
     try {
-      expenseId = (await createExpense(parsed.data, user.id, user.name, user.email, user.companyId)).id;
+      expenseId = (await createExpense(parsed.data, user.id, user.name, user.email, user.companyId, { skipNotify: !!bundle })).id;
     } catch (err) {
       // 비용을 못 만들었을 때만 거래를 되돌린다
       await releaseTransaction(tx.id, before?.userId ?? null);
@@ -298,6 +306,7 @@ export async function createCardBatch(user: BatchUser, req: CardBatchRequest): P
 
     // 여기부터는 비용이 이미 있다 — 무슨 일이 있어도 거래를 pending 으로 되돌리지 않는다(되돌리면 두 번 올라간다).
     await linkWithRetry(tx.id, expenseId);
+    if (bundle) await addToBundle(bundle.id, expenseId);
     // 카드 끝자리는 createExpense 가 프로필 카드로 채운다 — 실제로 결제한 카드로 맞춘다(공용 카드·카드 여러 장)
     if (tx.cardLastFour) {
       await db
@@ -310,5 +319,90 @@ export async function createCardBatch(user: BatchUser, req: CardBatchRequest): P
   }
 
   const created = results.filter((r) => r.ok).length;
-  return { created, failed: results.length - created, results };
+  const bundleSummary = bundle && created > 0 ? await announceBundle(user, bundle.id, req.category) : null;
+  return { created, failed: results.length - created, results, bundle: bundleSummary };
+}
+
+/**
+ * 묶음을 연다. 처음이면 만들고, 이미 있으면(다시 올리기) 내가 같은 회사로 만든 묶음일 때만 이어 쓴다.
+ */
+async function openBundle(user: BatchUser, companyId: string, input: { id: string; title: string }) {
+  const title = input.title.trim();
+  if (!title) throw new AppError("VALIDATION_ERROR", "묶음 이름을 입력해주세요.");
+  await db
+    .insert(expenseBundles)
+    .values({ id: input.id, companyId, title, createdById: user.id })
+    .onConflictDoNothing({ target: expenseBundles.id });
+  const [row] = await db.select().from(expenseBundles).where(eq(expenseBundles.id, input.id)).limit(1);
+  if (!row || row.createdById !== user.id || row.companyId !== companyId) {
+    throw new AppError("VALIDATION_ERROR", "이 묶음에는 이어서 올릴 수 없습니다. 새로 올려주세요.");
+  }
+  return row;
+}
+
+/** 비용을 묶음에 넣는다. 이미 어느 묶음에 들어 있으면 그대로 둔다(옮기지 않는다). 실패해도 비용은 그대로 — 로그만. */
+async function addToBundle(bundleId: string, expenseId: string) {
+  await db
+    .insert(expenseBundleItems)
+    .values({ bundleId, expenseId })
+    .onConflictDoNothing({ target: expenseBundleItems.expenseId })
+    .catch((err) => console.error("[card-batch] bundle add failed:", err instanceof Error ? err.name : "unknown"));
+}
+
+/**
+ * 묶음 슬랙·푸시를 한 번 보낸다. 건수·합계는 지금 묶음에 든 비용(취소 제외)을 센다 —
+ * 다시 올리기로 건이 늘었으면 예전 메시지를 지우고 늘어난 숫자로 다시 올린다.
+ */
+async function announceBundle(user: BatchUser, bundleId: string, category: string) {
+  const [bundle] = await db.select().from(expenseBundles).where(eq(expenseBundles.id, bundleId)).limit(1);
+  if (!bundle) return null;
+  const [sum] = await db
+    .select({
+      count: sql<number>`count(*)::int`,
+      total: sql<number>`coalesce(sum(${expenses.amount}), 0)::bigint`,
+      first: sql<string | null>`min(${expenses.transactionDate})::text`,
+      last: sql<string | null>`max(${expenses.transactionDate})::text`,
+    })
+    .from(expenseBundleItems)
+    .innerJoin(expenses, eq(expenses.id, expenseBundleItems.expenseId))
+    .where(and(eq(expenseBundleItems.bundleId, bundleId), sql`${expenses.status} <> 'CANCELLED'`));
+  const count = Number(sum?.count ?? 0);
+  const total = Number(sum?.total ?? 0);
+  if (count === 0) return { id: bundleId, count, total };
+
+  const appUrl = process.env.NEXT_PUBLIC_APP_URL || "http://localhost:3000";
+  const bundleUrl = `${appUrl}/expenses?bundle=${bundleId}`;
+  const [slack] = await Promise.allSettled([
+    notifySlackCardBundle({
+      submitterEmail: user.email,
+      submitterName: user.name,
+      title: bundle.title,
+      count,
+      total,
+      category,
+      firstDate: sum?.first ?? null,
+      lastDate: sum?.last ?? null,
+      bundleUrl,
+      companyId: bundle.companyId,
+      previous: bundle.slackMessageTs || bundle.mirrorSlackMessageTs ? bundle : null,
+    }),
+    sendPushToAdmins("새 법카사용", `${bundle.title} ${count}건 - ${formatExpenseAmount(total, "KRW", null)}`, bundleUrl)
+      .catch((err) => console.error("[Push] 법카 묶음 알림 실패:", err)),
+  ]);
+  if (slack.status === "fulfilled" && slack.value) {
+    await db
+      .update(expenseBundles)
+      .set({
+        slackMessageTs: slack.value.primary?.ts ?? null,
+        slackChannelId: slack.value.primary?.channel ?? null,
+        mirrorSlackMessageTs: slack.value.mirror?.ts ?? null,
+        mirrorSlackChannelId: slack.value.mirror?.channel ?? null,
+        updatedAt: new Date(),
+      })
+      .where(eq(expenseBundles.id, bundleId))
+      .catch(() => {});
+  } else if (slack.status === "rejected") {
+    console.error("[card-batch] bundle slack failed:", slack.reason instanceof Error ? slack.reason.name : "unknown");
+  }
+  return { id: bundleId, count, total };
 }

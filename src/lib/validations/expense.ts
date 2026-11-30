@@ -312,6 +312,8 @@ export const expenseQuerySchema = z.object({
    *  - "exclude" 그것만 뺀 나머지
    */
   pending: z.enum(["only", "exclude"]).optional(),
+  /** 이 묶음에 든 비용만(묶음 펼쳐 보기). 볼 수 있는 범위(내 비용·법인·전체)는 그대로 적용된다. */
+  bundle: z.string().uuid().optional(),
 });
 
 export type ExpenseQueryInput = z.infer<typeof expenseQuerySchema>;

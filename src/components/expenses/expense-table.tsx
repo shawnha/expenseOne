@@ -1,6 +1,6 @@
 "use client";
 
-import { useRouter } from "next/navigation";
+import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { useState, useCallback, useMemo } from "react";
 import {
   Table,
@@ -11,7 +11,7 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import { SwipeableGroup, SwipeableRow, type SwipeAction } from "@/components/ui/swipeable-row";
-import { getCategoryLabel, formatExpenseAmount } from "@/lib/utils/expense-utils";
+import { getCategoryLabel, formatExpenseAmount, formatKRW } from "@/lib/utils/expense-utils";
 import { cn } from "@/lib/utils";
 import { toast } from "sonner";
 import { BellRing, Pencil, Trash2 } from "lucide-react";
@@ -59,6 +59,23 @@ interface ExpenseRow {
   remainingPaymentDates?: RemainingPaymentDateLabels | null;
   /** 입금 기일("yyyy-mm-dd") — 처리 대기 칸에서만 보여 준다. */
   dueDate?: string | null;
+  /** 묶음의 대표 줄이면 묶음 정보(제목·건수·합계). 눌러서 묶음 안 비용을 펼쳐 본다. */
+  bundle?: { id: string; title: string; count: number; total: number } | null;
+}
+
+/** 지금 보는 목록 주소에 ?bundle=id 를 붙인 주소(법인 보기 등 view 는 유지) */
+function useBundleHref() {
+  const pathname = usePathname();
+  const searchParams = useSearchParams();
+  const view = searchParams.get("view");
+  return useCallback(
+    (bundleId: string) => `${pathname}?${view ? `view=${encodeURIComponent(view)}&` : ""}bundle=${bundleId}`,
+    [pathname, view],
+  );
+}
+
+function BundleBadge({ count }: { count: number }) {
+  return <span className="glass-badge glass-badge-blue shrink-0">묶음 {count}건</span>;
 }
 
 // 부분 선지급 입금요청은 '승인'만으로 후지급 완료 여부를 알 수 없어 별도 배지로 표시.
@@ -168,6 +185,7 @@ function formatDateKR(dateStr: string): string {
 
 export function ExpenseTable({ expenses, showSubmitter = false, isAdmin = false, readOnly = false, currentUserId, showDueDate = false }: ExpenseTableProps) {
   const router = useRouter();
+  const bundleHref = useBundleHref();
   const [deletingId, setDeletingId] = useState<string | null>(null);
   const [confirmId, setConfirmId] = useState<string | null>(null);
   const [editExpense] = useState<ExpenseRow | null>(null);
@@ -363,19 +381,22 @@ export function ExpenseTable({ expenses, showSubmitter = false, isAdmin = false,
               const typeInfo = TYPE_LABELS[expense.type];
               const statusInfo = STATUS_LABELS[expense.status];
               const canAdminDelete = ["SUBMITTED", "CANCELLED", "APPROVED"].includes(expense.status);
+              const bundle = expense.bundle ?? null;
+              const clickable = !!bundle || !readOnly;
+              const rowHref = bundle ? bundleHref(bundle.id) : `/expenses/${expense.id}`;
               return (
                 <TableRow
                   key={expense.id}
-                  className={cn(!readOnly && "cursor-pointer hover:bg-[rgba(0,0,0,0.03)] dark:hover:bg-[rgba(255,255,255,0.05)] transition-colors")}
-                  onClick={readOnly ? undefined : () => router.push(`/expenses/${expense.id}`)}
-                  tabIndex={readOnly ? undefined : 0}
-                  aria-label={readOnly ? undefined : `${expense.title} 상세 보기`}
-                  onKeyDown={readOnly ? undefined : (e) => {
+                  className={cn(clickable && "cursor-pointer hover:bg-[rgba(0,0,0,0.03)] dark:hover:bg-[rgba(255,255,255,0.05)] transition-colors")}
+                  onClick={clickable ? () => router.push(rowHref) : undefined}
+                  tabIndex={clickable ? 0 : undefined}
+                  aria-label={clickable ? (bundle ? `${bundle.title} 묶음 ${bundle.count}건 펼쳐 보기` : `${expense.title} 상세 보기`) : undefined}
+                  onKeyDown={clickable ? (e) => {
                     if (e.key === "Enter" || e.key === " ") {
                       e.preventDefault();
-                      router.push(`/expenses/${expense.id}`);
+                      router.push(rowHref);
                     }
-                  }}
+                  } : undefined}
                 >
                   {isAdmin && approvable.length > 0 && (
                     <TableCell className="w-[40px] pl-2" onClick={(e) => e.stopPropagation()}>
@@ -394,7 +415,8 @@ export function ExpenseTable({ expenses, showSubmitter = false, isAdmin = false,
                   )}
                   <TableCell className="font-medium max-w-[200px] text-[var(--apple-label)]">
                     <span className={cn("flex items-center gap-1.5", readOnly && "flex-wrap")}>
-                      <span className={readOnly ? "min-w-0 whitespace-normal break-words" : "truncate"}>{expense.title}</span>
+                      <span className={readOnly ? "min-w-0 whitespace-normal break-words" : "truncate"}>{bundle ? bundle.title : expense.title}</span>
+                      {bundle && <BundleBadge count={bundle.count} />}
                       {expense.isUrgent && <span className="glass-badge glass-badge-red shrink-0">긴급</span>}
                       <PrePaidBadge isPrePaid={expense.isPrePaid} percentage={expense.prePaidPercentage} fixedAmount={expense.prePaidFixedAmount} />
                       <WithholdingBadge applied={expense.hasFreelancerWithholding} />
@@ -409,8 +431,14 @@ export function ExpenseTable({ expenses, showSubmitter = false, isAdmin = false,
                       expense.type === "REFUND" ? "text-[var(--apple-red)]" : "text-[var(--apple-label)]"
                     }`}
                   >
-                    {expense.type === "REFUND" && "-"}
-                    {formatExpenseAmount(expense.amount, expense.currency, expense.amountOriginal)}
+                    {bundle ? (
+                      formatKRW(bundle.total)
+                    ) : (
+                      <>
+                        {expense.type === "REFUND" && "-"}
+                        {formatExpenseAmount(expense.amount, expense.currency, expense.amountOriginal)}
+                      </>
+                    )}
                   </TableCell>
                   <TableCell className="text-[var(--apple-secondary-label)]">
                     {getCategoryLabel(expense.category)}
@@ -443,7 +471,7 @@ export function ExpenseTable({ expenses, showSubmitter = false, isAdmin = false,
                   )}
                   {isAdmin && (
                     <TableCell className="text-center w-[100px]">
-                      <div className="flex items-center justify-center gap-1">
+                      {!bundle && <div className="flex items-center justify-center gap-1">
                         <button
                           onClick={(e) => {
                             e.stopPropagation();
@@ -468,7 +496,7 @@ export function ExpenseTable({ expenses, showSubmitter = false, isAdmin = false,
                             {deletingId === expense.id ? "..." : confirmId === expense.id ? "확인" : "삭제"}
                           </button>
                         )}
-                      </div>
+                      </div>}
                     </TableCell>
                   )}
                 </TableRow>
@@ -586,6 +614,8 @@ function MobileExpenseCard({
   onQuickEdit: (expense: ExpenseRow) => void;
 }) {
   const router = useRouter();
+  const bundleHref = useBundleHref();
+  const bundle = expense.bundle ?? null;
   const typeInfo = TYPE_LABELS[expense.type];
   const statusInfo = STATUS_LABELS[expense.status];
 
@@ -593,7 +623,8 @@ function MobileExpenseCard({
 
   const actions: SwipeAction[] = useMemo(() => {
     const result: SwipeAction[] = [];
-    if (readOnly) return result;
+    // 묶음 줄은 고치기·지우기 없이 펼쳐 본 뒤 건별로 한다.
+    if (readOnly || bundle) return result;
 
     if (isAdmin) {
       // Admin: swipe shows edit (quick popup) and delete
@@ -647,23 +678,24 @@ function MobileExpenseCard({
     }
 
     return result;
-  }, [expense, isAdmin, readOnly, canDelete, router, onQuickEdit]);
+  }, [expense, isAdmin, readOnly, bundle, canDelete, router, onQuickEdit]);
 
   return (
     <SwipeableRow
       id={expense.id}
       actions={actions}
-      onTap={readOnly ? undefined : () => router.push(`/expenses/${expense.id}`)}
+      onTap={bundle ? () => router.push(bundleHref(bundle.id)) : readOnly ? undefined : () => router.push(`/expenses/${expense.id}`)}
       className="rounded-xl"
       enabled={actions.length > 0}
     >
       <div
-        className={cn("group relative flex flex-col gap-2 p-4 text-left rounded-xl bg-[var(--apple-system-background)] border border-[var(--glass-border)] shadow-sm", !readOnly && "cursor-pointer focus-visible:ring-2 focus-visible:ring-[var(--apple-blue)] focus-visible:ring-offset-1 outline-none")}
-        aria-label={readOnly ? undefined : `${expense.title} 상세 보기`}
+        className={cn("group relative flex flex-col gap-2 p-4 text-left rounded-xl bg-[var(--apple-system-background)] border border-[var(--glass-border)] shadow-sm", (!readOnly || bundle) && "cursor-pointer focus-visible:ring-2 focus-visible:ring-[var(--apple-blue)] focus-visible:ring-offset-1 outline-none")}
+        aria-label={bundle ? `${bundle.title} 묶음 ${bundle.count}건 펼쳐 보기` : readOnly ? undefined : `${expense.title} 상세 보기`}
       >
         <div className={cn("flex items-center justify-between gap-2", readOnly && "flex-wrap")}>
           <span className={cn("flex min-w-0 items-center gap-1.5", readOnly && "flex-wrap")}>
-            <span className={cn("min-w-0 text-sm font-medium text-[var(--apple-label)]", readOnly ? "break-words" : "truncate")}>{expense.title}</span>
+            <span className={cn("min-w-0 text-sm font-medium text-[var(--apple-label)]", readOnly ? "break-words" : "truncate")}>{bundle ? bundle.title : expense.title}</span>
+            {bundle && <BundleBadge count={bundle.count} />}
             {expense.isUrgent && <span className="glass-badge glass-badge-red shrink-0">긴급</span>}
             <PrePaidBadge isPrePaid={expense.isPrePaid} percentage={expense.prePaidPercentage} fixedAmount={expense.prePaidFixedAmount} />
             <WithholdingBadge applied={expense.hasFreelancerWithholding} />
@@ -686,8 +718,14 @@ function MobileExpenseCard({
               expense.type === "REFUND" ? "text-[var(--apple-red)]" : "text-[var(--apple-label)]"
             }`}
           >
-            {expense.type === "REFUND" && "-"}
-            {formatExpenseAmount(expense.amount, expense.currency, expense.amountOriginal)}
+            {bundle ? (
+              formatKRW(bundle.total)
+            ) : (
+              <>
+                {expense.type === "REFUND" && "-"}
+                {formatExpenseAmount(expense.amount, expense.currency, expense.amountOriginal)}
+              </>
+            )}
           </span>
         </div>
         {showDueDate && (
