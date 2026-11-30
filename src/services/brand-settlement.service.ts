@@ -99,6 +99,8 @@ async function updateSubject(
     periodMonth: `${subject.month}-01`,
     updatedById: actorId,
     updatedAt: new Date(),
+    // 관리자 화면처럼 사업자번호를 안 보내는 곳에서 저장해도 지워지지 않게, 보낸 경우에만 쓴다.
+    ...(subject.bizNo !== undefined ? { bizNo: subject.bizNo } : {}),
   };
   await tx.insert(brandSettlementSubjects).values({ sourceType: source, sourceId: id, ...data })
     .onConflictDoUpdate({
@@ -292,6 +294,7 @@ export interface PreviousSettlement {
   accountHolder: string | null;
   accountNumber: string | null;
   category: string;
+  bizNo: string | null;
 }
 
 /**
@@ -303,7 +306,7 @@ export async function getMyPreviousSettlements(userId: string, companyId: string
     SELECT DISTINCT ON (lower(btrim(s.brand_name)))
       s.brand_name AS "brandName", to_char(s.period_month, 'YYYY-MM') AS month,
       e.bank_name AS "bankName", e.account_holder AS "accountHolder", e.account_number AS "accountNumber",
-      e.category
+      e.category, s.biz_no AS "bizNo"
     FROM expenseone.brand_settlement_subjects s
     JOIN expenseone.expenses e ON e.id = s.source_id AND e.company_id = s.company_id
     WHERE s.source_type = 'REQUEST' AND s.company_id = ${companyId}::uuid
@@ -325,6 +328,7 @@ export interface TransferRow {
   bankName: string | null;
   accountHolder: string | null;
   accountNumber: string | null;
+  bizNo: string | null;
 }
 
 /**
@@ -338,7 +342,8 @@ export async function getSettlementTransferRows(filters: {
 }) {
   return rowsOf<TransferRow>(await db.execute(sql`
     SELECT e.id, s.brand_name AS "brandName", e.title, e.status, e.amount, e.currency, e.is_pre_paid AS "isPrePaid",
-           e.bank_name AS "bankName", e.account_holder AS "accountHolder", e.account_number AS "accountNumber"
+           e.bank_name AS "bankName", e.account_holder AS "accountHolder", e.account_number AS "accountNumber",
+           s.biz_no AS "bizNo"
     FROM expenseone.brand_settlement_subjects s
     JOIN expenseone.expenses e ON e.id = s.source_id AND e.company_id = s.company_id AND e.type = 'DEPOSIT_REQUEST'
     WHERE s.source_type = 'REQUEST' AND s.company_id = ${filters.companyId}::uuid

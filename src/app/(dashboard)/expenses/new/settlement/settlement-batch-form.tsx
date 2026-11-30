@@ -3,7 +3,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { toast } from "sonner";
-import { ArrowLeft, ChevronDown, History, Loader2, Paperclip, Plus, Send, X } from "lucide-react";
+import { ArrowLeft, ChevronDown, FileUp, History, Loader2, Paperclip, Plus, Send, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
@@ -15,9 +15,16 @@ import { ALLOWED_FILE_EXTENSIONS, ALLOWED_MIME_TYPES, MAX_FILE_SIZE } from "@/li
 import { currentSettlementMonth } from "@/lib/validations/brand-settlement";
 import { formatKRW } from "@/lib/utils/expense-utils";
 import { submitSettlementDocument, type BatchFile } from "@/lib/settlement-batch/submit";
+import { brandFromFileName, draftFromSettlementOcr, type PreviousAccount } from "@/lib/settlement-batch/ocr-draft";
+import {
+  OCR_FAILED_WARNING, assignFilesToRows, bizNoDigits, commonCategory, formatBizNo, isValidBizNo, mergeDraft, normBrand,
+  type DraftField,
+} from "@/lib/settlement-batch/batch-intake";
+import { readDocument } from "@/lib/ocr-client";
+import { SettlementScanProgress, type ScanStage } from "./settlement-scan-progress";
 
 type Company = { id: string; name: string; slug: string; currency: string };
-type Status = "idle" | "running" | "done" | "attachment-failed" | "unknown" | "failed";
+type Status = "idle" | "reading" | "running" | "done" | "attachment-failed" | "unknown" | "failed";
 
 interface Row {
   key: string;
@@ -26,6 +33,7 @@ interface Row {
   bankName: string;
   accountNumber: string;
   amount: string;
+  bizNo: string;
   memo: string;
   settlementFiles: File[];
   bankFiles: File[];
@@ -34,14 +42,17 @@ interface Row {
   message?: string;
   linkWarning?: boolean;
   errors?: string[];
+  /** 정산서 OCR 가 남긴 확인 안내 */
+  warnings?: string[];
+  scan?: ScanStage;
 }
 
 const MAX_ROWS = 40;
 const STATUS_LABEL: Record<Status, string> = {
-  idle: "대기", running: "올리는 중", done: "완료", "attachment-failed": "첨부 실패", unknown: "확인 필요", failed: "실패",
+  idle: "대기", reading: "읽는 중", running: "올리는 중", done: "완료", "attachment-failed": "첨부 실패", unknown: "확인 필요", failed: "실패",
 };
 const STATUS_STYLE: Record<Status, string> = {
-  idle: "glass-badge-gray", running: "glass-badge-blue", done: "glass-badge-green",
+  idle: "glass-badge-gray", reading: "glass-badge-blue", running: "glass-badge-blue", done: "glass-badge-green",
   "attachment-failed": "glass-badge-orange", unknown: "glass-badge-orange", failed: "glass-badge-red",
 };
 const fieldLabel = "grid min-w-0 gap-1.5 text-footnote font-medium text-[var(--apple-secondary-label)]";
@@ -49,7 +60,7 @@ const control = "h-11 w-full min-w-0 rounded-xl border border-[var(--glass-borde
 
 let seq = 0;
 const newRow = (init: Partial<Row> = {}): Row => ({
-  key: `r${++seq}`, brandName: "", accountHolder: "", bankName: "", accountNumber: "", amount: "", memo: "",
+  key: `r${++seq}`, brandName: "", accountHolder: "", bankName: "", accountNumber: "", amount: "", bizNo: "", memo: "",
   settlementFiles: [], bankFiles: [], status: "idle", ...init,
 });
 
@@ -61,6 +72,7 @@ const previousMonthKST = () => {
 };
 const cleanAccount = (v: string) => v.replace(/[\s-]/g, "");
 const parseAmount = (v: string) => (/^\d+$/.test(v.replace(/,/g, "")) ? Number(v.replace(/,/g, "")) : NaN);
+const isEmptyRow = (r: Row) => r.status === "idle" && !r.brandName && !r.accountHolder && !r.bankName && !r.accountNumber && !r.amount && !r.bizNo && !r.memo && !r.settlementFiles.length && !r.bankFiles.length && !r.expenseId;
 const isLocked = (r: Row) => r.status === "running" || r.status === "done" || r.status === "unknown" || r.status === "attachment-failed";
 
 function validateRow(r: Row, base: { month: string; companyId: string; category: string; dueDate: string }) {
@@ -74,6 +86,7 @@ function validateRow(r: Row, base: { month: string; companyId: string; category:
   if (!/^\d{8,20}$/.test(account)) errors.push("계좌번호는 숫자 8~20자리로 입력해주세요.");
   const amount = parseAmount(r.amount);
   if (!Number.isSafeInteger(amount) || amount <= 0) errors.push("금액을 입력해주세요.");
+  if (!isValidBizNo(r.bizNo)) errors.push("사업자번호는 숫자 10자리로 입력해주세요.");
   if (r.memo.length > 1800) errors.push("메모는 1800자 이내로 입력해주세요.");
   if (r.settlementFiles.length === 0) errors.push("정산서 파일을 첨부해주세요.");
   if (errors.length) return { errors };
@@ -87,8 +100,11 @@ function validateRow(r: Row, base: { month: string; companyId: string; category:
     isUrgent: false, isPrePaid: false,
   });
   if (!parsed.success) return { errors: [parsed.error.issues[0]?.message ?? "입력을 확인해주세요."] };
-  return { errors: [], payload: { ...parsed.data, settlement: { brandName: brand, month: base.month } } };
+  return { errors: [], payload: { ...parsed.data, settlement: { brandName: brand, month: base.month, bizNo: r.bizNo || null } } };
 }
+
+const MAX_PARALLEL_OCR = 2;
+type PreviousRow = PreviousAccount & { category?: string | null };
 
 function pickFiles(list: FileList | null, current: File[], max: number): { files: File[]; error?: string } {
   const next = [...current];
@@ -113,6 +129,19 @@ export default function SettlementBatchForm({ initialCompanies, myCategories }: 
   const runningRef = useRef(false);
   const rowsRef = useRef(rows);
   useEffect(() => { rowsRef.current = rows; }, [rows]);
+  const [dragging, setDragging] = useState(false);
+  const aliveRef = useRef(true);
+  const ocrQueue = useRef<{ key: string; file: File; month: string; previous: Promise<PreviousRow[]> }[]>([]);
+  const ocrActive = useRef(0);
+  const controllers = useRef(new Map<string, AbortController>());
+  const touchedRef = useRef(new Map<string, Set<DraftField>>());
+
+  // 화면을 떠나면 진행 중인 읽기를 모두 멈춘다.
+  useEffect(() => {
+    aliveRef.current = true;
+    const map = controllers.current;
+    return () => { aliveRef.current = false; ocrQueue.current = []; map.forEach((c) => c.abort()); map.clear(); };
+  }, []);
 
   const patch = (key: string, p: Partial<Row>) => setRows((rs) => rs.map((r) => (r.key === key ? { ...r, ...p } : r)));
 
@@ -127,7 +156,12 @@ export default function SettlementBatchForm({ initialCompanies, myCategories }: 
   const total = useMemo(() => rows.reduce((s, r) => { const a = parseAmount(r.amount); return s + (Number.isFinite(a) ? a : 0); }, 0), [rows]);
   const doneCount = rows.filter((r) => r.status === "done").length;
   const baseReady = !!companyId && !!month && !!category.trim();
-  const canSubmit = !running && baseReady && rows.some((r) => r.status === "idle" || r.status === "failed" || r.status === "attachment-failed");
+  const readingRows = rows.filter((r) => r.status === "reading");
+  const scanReading = readingRows.filter((r) => r.scan === "reading").length;
+  const scanQueued = readingRows.length - scanReading;
+  const [scanTotal, setScanTotal] = useState(0);
+  useEffect(() => { if (readingRows.length === 0 && scanTotal !== 0) { const t = setTimeout(() => setScanTotal(0), 4000); return () => clearTimeout(t); } }, [readingRows.length, scanTotal]);
+  const canSubmit = !running && readingRows.length === 0 && baseReady && rows.some((r) => r.status === "idle" || r.status === "failed" || r.status === "attachment-failed");
 
   async function loadPrevious() {
     if (!companyId) { toast.error("법인을 먼저 선택해주세요."); return; }
@@ -136,17 +170,17 @@ export default function SettlementBatchForm({ initialCompanies, myCategories }: 
       const res = await fetch(`/api/brand-settlements/previous?company=${companyId}&month=${month}`, { cache: "no-store" });
       const body = await res.json().catch(() => null);
       if (!res.ok || !Array.isArray(body?.data)) throw new Error(body?.error?.message ?? "지난 정산을 불러오지 못했습니다.");
-      const list = body.data as { brandName: string; bankName: string; accountHolder: string; accountNumber: string; category?: string }[];
+      const list = body.data as (PreviousRow & { bankName: string; accountHolder: string; accountNumber: string })[];
       if (list.length === 0) { toast.info("불러올 지난 정산이 없어요."); return; }
-      const cats = new Set(list.map((p) => p.category).filter(Boolean));
-      if (!category.trim() && cats.size === 1) setCategory([...cats][0] as string);
+      const cat = commonCategory(list);
+      if (!category.trim() && cat) setCategory(cat);
       const rs = rowsRef.current;
-      const norm = (s: string) => s.trim().toLowerCase();
+      const norm = normBrand;
       const have = new Set(rs.map((r) => norm(r.brandName)).filter(Boolean));
-      const untouched = (r: Row) => r.status === "idle" && !r.brandName && !r.accountHolder && !r.accountNumber && !r.amount && !r.settlementFiles.length;
+      const untouched = (r: Row) => isEmptyRow(r);
       const kept = rs.filter((r) => !untouched(r));
       const adds = list.filter((p) => !have.has(norm(p.brandName))).slice(0, Math.max(0, MAX_ROWS - kept.length))
-        .map((p) => newRow({ brandName: p.brandName, bankName: p.bankName ?? "", accountHolder: p.accountHolder ?? "", accountNumber: p.accountNumber ?? "" }));
+        .map((p) => newRow({ brandName: p.brandName, bankName: p.bankName ?? "", accountHolder: p.accountHolder ?? "", accountNumber: p.accountNumber ?? "", bizNo: bizNoDigits(p.bizNo) }));
       if (adds.length === 0) { toast.info("이미 모두 들어 있어요."); return; }
       setRows([...kept, ...adds]);
       toast.success(`${adds.length}개 브랜드를 불러왔어요. 금액과 정산서만 채워주세요.`);
@@ -182,6 +216,7 @@ export default function SettlementBatchForm({ initialCompanies, myCategories }: 
 
   async function submitAll(onlyKey?: string) {
     if (runningRef.current) return;
+    if (rowsRef.current.some((r) => r.status === "reading")) { toast.error("정산서를 읽는 중이에요. 잠시만 기다려주세요."); return; }
     if (!baseReady) { toast.error("법인, 정산월, 카테고리를 확인해주세요."); return; }
     const base = { month, companyId, category: category.trim(), dueDate };
     const targets = rowsRef.current.filter((r) => (onlyKey ? r.key === onlyKey : true) && (r.status === "idle" || r.status === "failed" || r.status === "attachment-failed"));
@@ -226,7 +261,99 @@ export default function SettlementBatchForm({ initialCompanies, myCategories }: 
     else toast.warning(`${ok}건 완료. 나머지는 줄의 안내를 확인해주세요.`);
   }
 
-  const removeRow = (key: string) => setRows((rs) => (rs.length > 1 ? rs.filter((r) => r.key !== key) : [newRow()]));
+  const dropOcr = (key: string) => {
+    controllers.current.get(key)?.abort();
+    controllers.current.delete(key);
+    ocrQueue.current = ocrQueue.current.filter((j) => j.key !== key);
+    touchedRef.current.delete(key);
+  };
+  const removeRow = (key: string) => { dropOcr(key); setRows((rs) => (rs.length > 1 ? rs.filter((r) => r.key !== key) : [newRow()])); };
+
+  async function runOcrJob(job: { key: string; file: File; month: string; previous: Promise<PreviousRow[]> }) {
+    const ctrl = new AbortController();
+    controllers.current.set(job.key, ctrl);
+    patch(job.key, { scan: "reading" });
+    const result = await readDocument(job.file, ctrl.signal, "settlement");
+    const previous = await job.previous;
+    if (ctrl.signal.aborted || !aliveRef.current || controllers.current.get(job.key) !== ctrl) return;
+    controllers.current.delete(job.key);
+    if (!result) {
+      const brand = brandFromFileName(job.file.name);
+      const touched = touchedRef.current.get(job.key) ?? new Set<DraftField>();
+      setRows((rs) => rs.map((r) => (r.key !== job.key ? r : {
+        ...r, status: "idle", scan: undefined, warnings: [OCR_FAILED_WARNING],
+        brandName: !touched.has("brandName") && !r.brandName && brand ? brand : r.brandName,
+      })));
+      return;
+    }
+    const draft = draftFromSettlementOcr({ fileName: job.file.name, fields: result.fields, previous, month: job.month });
+    const touched = touchedRef.current.get(job.key) ?? new Set<DraftField>();
+    setRows((rs) => rs.map((r) => {
+      if (r.key !== job.key) return r;
+      const { accountConflict, ...merged } = mergeDraft(r, draft, touched);
+      const warnings = [...draft.warnings];
+      if (accountConflict) warnings.push(`입력한 계좌번호가 정산서 끝자리(${draft.accountTail})와 달라요. 확인해주세요.`);
+      return { ...r, ...merged, status: "idle", scan: undefined, warnings: warnings.length ? warnings : undefined };
+    }));
+  }
+
+  function pumpOcr() {
+    while (aliveRef.current && ocrActive.current < MAX_PARALLEL_OCR && ocrQueue.current.length > 0) {
+      const job = ocrQueue.current.shift()!;
+      if (!rowsRef.current.some((r) => r.key === job.key)) continue;
+      ocrActive.current++;
+      runOcrJob(job).catch(() => {}).finally(() => { ocrActive.current--; pumpOcr(); });
+    }
+  }
+
+  async function fetchPrevious(): Promise<PreviousRow[]> {
+    try {
+      const res = await fetch(`/api/brand-settlements/previous?company=${companyId}&month=${month}`, { cache: "no-store" });
+      const body = await res.json().catch(() => null);
+      if (!res.ok || !Array.isArray(body?.data)) throw new Error("previous");
+      const list = body.data as PreviousRow[];
+      const cat = commonCategory(list);
+      if (cat && aliveRef.current) setCategory((c) => (c.trim() ? c : cat));
+      return list;
+    } catch {
+      if (aliveRef.current) toast.warning("지난 정산을 불러오지 못해 정산서만으로 채웠어요. 계좌번호를 확인해주세요.");
+      return [];
+    }
+  }
+
+  function addSettlementFiles(list: FileList | null) {
+    if (running || !list || list.length === 0) return;
+    if (!companyId) { toast.error("법인을 먼저 선택해주세요."); return; }
+    const picked = pickFiles(list, [], 500);
+    if (picked.error) toast.error(picked.error);
+    if (picked.files.length === 0) return;
+    const current = rowsRef.current;
+    const kept = current.filter((r) => !isEmptyRow(r));
+    const { assignments, skipped } = assignFilesToRows(
+      kept.map((r) => ({ key: r.key, brandName: r.brandName, hasSettlementFile: r.settlementFiles.length > 0 })),
+      picked.files, brandFromFileName, Math.max(0, MAX_ROWS - kept.length),
+    );
+    if (skipped.length) toast.error(`줄은 최대 ${MAX_ROWS}개예요. ${skipped.length}개 파일은 넣지 못했어요.`);
+    if (assignments.length === 0) return;
+    const previous = fetchPrevious();
+    const jobs: typeof ocrQueue.current = [];
+    const attach = new Map<string, File>();
+    const created: Row[] = [];
+    for (const a of assignments) {
+      const file = picked.files[a.fileIndex];
+      if (a.rowKey) { attach.set(a.rowKey, file); jobs.push({ key: a.rowKey, file, month, previous }); continue; }
+      const row = newRow({ brandName: a.brand ?? "", settlementFiles: [file], status: "reading", scan: "queued" });
+      if (a.brand) touchedRef.current.set(row.key, new Set<DraftField>());
+      created.push(row);
+      jobs.push({ key: row.key, file, month, previous });
+    }
+    const next = [...kept.map((r) => { const f = attach.get(r.key); return f ? { ...r, settlementFiles: [f], status: "reading" as const, scan: "queued" as const, warnings: undefined } : r; }), ...created];
+    rowsRef.current = next;
+    setRows(next);
+    setScanTotal((n) => n + jobs.length);
+    ocrQueue.current.push(...jobs);
+    pumpOcr();
+  }
   const addRow = () => setRows((rs) => (rs.length >= MAX_ROWS ? rs : [...rs, newRow()]));
 
   return (
@@ -240,11 +367,15 @@ export default function SettlementBatchForm({ initialCompanies, myCategories }: 
       </div>
 
       <section className="glass space-y-4 p-4 sm:p-5" aria-label="공통 정보">
-        <CompanySelector value={companyId} onChange={(id) => setCompanyId(id)} initialCompanies={initialCompanies} />
+        <CompanySelector value={companyId} initialCompanies={initialCompanies} onChange={(id) => {
+          // 읽는 중에 법인을 바꾸면 다른 법인의 지난 계좌로 채운 줄이 새 법인으로 올라갈 수 있다
+          if (rowsRef.current.some((r) => r.status === "reading")) { toast.error("정산서를 다 읽은 뒤에 법인을 바꿔주세요."); return; }
+          setCompanyId(id);
+        }} />
         <div className="grid gap-4 sm:grid-cols-2">
           <label className={fieldLabel}>
             정산월
-            <Input type="month" value={month} onChange={(e) => setMonth(e.target.value)} disabled={running || rows.some((r) => !!r.expenseId)} className={control} />
+            <Input type="month" value={month} onChange={(e) => setMonth(e.target.value)} disabled={running || readingRows.length > 0 || rows.some((r) => !!r.expenseId)} className={control} />
           </label>
           <label className={fieldLabel}>
             지급 희망일 (선택)
@@ -252,6 +383,21 @@ export default function SettlementBatchForm({ initialCompanies, myCategories }: 
           </label>
         </div>
         <CategorySelectField value={category} onChange={setCategory} myCategories={myCategories} />
+      </section>
+
+      <section aria-label="정산서 한 번에 올리기">
+        <label
+          onDragOver={(e) => { if (running) return; e.preventDefault(); setDragging(true); }}
+          onDragLeave={() => setDragging(false)}
+          onDrop={(e) => { e.preventDefault(); setDragging(false); addSettlementFiles(e.dataTransfer.files); }}
+          className={`flex min-h-28 cursor-pointer flex-col items-center justify-center gap-2 rounded-2xl border-2 border-dashed px-4 py-5 text-center transition-colors focus-within:ring-3 focus-within:ring-ring/50 ${dragging ? "border-[var(--apple-blue)] bg-[color-mix(in_srgb,var(--apple-blue)_8%,transparent)]" : "border-[var(--glass-border)] bg-[var(--glass-bg-subtle)]"} ${running ? "pointer-events-none opacity-50" : ""}`}>
+          <FileUp className="size-7 text-[var(--apple-blue)]" aria-hidden="true" />
+          <span className="text-subheadline font-semibold text-[var(--apple-label)]">정산서 한 번에 올리기</span>
+          <span className="text-footnote text-[var(--apple-secondary-label)]">PDF나 사진을 여러 개 골라주세요. 브랜드마다 줄이 만들어지고 값이 채워져요.<span className="hidden sm:inline"> 여기로 끌어다 놓아도 돼요.</span></span>
+          <input type="file" multiple accept={ALLOWED_FILE_EXTENSIONS} disabled={running} className="sr-only"
+            onChange={(e) => { addSettlementFiles(e.target.files); e.target.value = ""; }} />
+        </label>
+        <div className="mt-3"><SettlementScanProgress total={scanTotal} reading={scanReading} queued={scanQueued} /></div>
       </section>
 
       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -265,7 +411,12 @@ export default function SettlementBatchForm({ initialCompanies, myCategories }: 
         {rows.map((r, i) => {
           const locked = isLocked(r);
           const amountNum = parseAmount(r.amount);
-          const set = (p: Partial<Row>) => patch(r.key, { ...p, errors: undefined });
+          const set = (p: Partial<Row>) => {
+            const t = touchedRef.current.get(r.key) ?? new Set<DraftField>();
+            for (const k of Object.keys(p)) if (k === "brandName" || k === "bankName" || k === "accountHolder" || k === "accountNumber" || k === "amount" || k === "bizNo") t.add(k);
+            touchedRef.current.set(r.key, t);
+            patch(r.key, { ...p, errors: undefined });
+          };
           return (
             <li key={r.key} className="glass space-y-3 p-4 sm:p-5">
               <div className="flex items-center justify-between gap-2">
@@ -280,7 +431,7 @@ export default function SettlementBatchForm({ initialCompanies, myCategories }: 
                   </button>
                 )}
               </div>
-              <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+              <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
                 <label className={fieldLabel}>브랜드명
                   <Input value={r.brandName} maxLength={100} disabled={locked} onChange={(e) => set({ brandName: e.target.value })} className={control} />
                 </label>
@@ -296,6 +447,10 @@ export default function SettlementBatchForm({ initialCompanies, myCategories }: 
                     </select>
                     <ChevronDown aria-hidden="true" className="pointer-events-none absolute right-3 top-1/2 size-4 -translate-y-1/2 text-[var(--apple-secondary-label)]" />
                   </span>
+                </label>
+                <label className={fieldLabel}>사업자번호 (선택)
+                  <Input value={formatBizNo(r.bizNo)} inputMode="numeric" maxLength={12} placeholder="000-00-00000" disabled={locked}
+                    onChange={(e) => set({ bizNo: bizNoDigits(e.target.value) })} className={`${control} tabular-nums`} />
                 </label>
                 <label className={fieldLabel}>계좌번호
                   <Input value={r.accountNumber} inputMode="numeric" maxLength={40} disabled={locked}
@@ -320,6 +475,13 @@ export default function SettlementBatchForm({ initialCompanies, myCategories }: 
                 <FilePicker label="통장사본 (선택)" files={r.bankFiles} disabled={locked}
                   onChange={(files) => set({ bankFiles: files })} max={2} />
               </div>
+              {r.warnings && r.warnings.length > 0 && (
+                <div className="rounded-xl bg-[color-mix(in_srgb,var(--apple-orange)_10%,transparent)] p-3">
+                  <ul className="space-y-0.5 text-footnote text-[var(--apple-orange)]">{r.warnings.map((m) => <li key={m}>{m}</li>)}</ul>
+                  <button type="button" onClick={() => patch(r.key, { warnings: undefined })}
+                    className="mt-1 inline-flex min-h-11 items-center rounded-full px-3 text-footnote font-medium text-[var(--apple-label)] hover:bg-[var(--apple-tertiary-system-fill)]">확인했어요</button>
+                </div>
+              )}
               {r.errors && r.errors.length > 0 && (
                 <ul role="alert" className="space-y-0.5 text-footnote text-[var(--apple-red)]">{r.errors.map((m) => <li key={m}>{m}</li>)}</ul>
               )}

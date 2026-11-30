@@ -90,5 +90,7 @@ export function normalizeBankName(raw: string | null | undefined): BankName | nu
   if ((BANK_LIST as readonly string[]).includes(trimmed)) return trimmed as BankName;
   if (/저축은행/.test(trimmed)) return "저축은행";
   if (/새마을금고/.test(trimmed)) return "새마을금고";
+  // "지역농축협(한반도농협)"처럼 조합 이름이 붙어 와도 농협은행(011)이 아니라 지역농축협(012)
+  if (/지역농축협|단위농협|지역농협|지역축협/.test(trimmed)) return "지역농축협";
   return KEY_TO_BANK.get(bankKey(trimmed)) ?? null;
 }

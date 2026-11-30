@@ -12,7 +12,7 @@
 // - 원화·선지급 아님만 넣는다. 달러·선지급 건은 이체액이 요청액과 달라 사람이 따로 본다.
 // ---------------------------------------------------------------------------
 
-import type { BankName } from "@/lib/banks";
+import { normalizeBankName, type BankName } from "@/lib/banks";
 
 export const TRANSFER_BANK_CODES: Partial<Record<BankName, string>> = {
   KB국민은행: "004",
@@ -54,6 +54,7 @@ export interface TransferSource {
   bankName: string | null;
   accountHolder: string | null;
   accountNumber: string | null;
+  bizNo?: string | null;
 }
 
 export interface TransferLine {
@@ -61,6 +62,8 @@ export interface TransferLine {
   accountNumber: string;
   amount: number;
   accountHolder: string;
+  /** 생년월일/사업자번호 칸. 모르면 빈칸 */
+  bizNo: string;
   memo: string;
 }
 
@@ -81,7 +84,9 @@ export function planTransfer(rows: TransferSource[], memoPrefix: string): Transf
     if (row.currency !== "KRW") { skip("원화가 아닌 요청"); continue; }
     if (row.isPrePaid) { skip("선지급 요청 — 이체액을 따로 확인"); continue; }
     if (!Number.isSafeInteger(row.amount) || row.amount <= 0) { skip("금액 확인 필요"); continue; }
-    const bankCode = row.bankName ? TRANSFER_BANK_CODES[row.bankName as BankName] : undefined;
+    // 수정 화면은 은행을 직접 타이핑한다("국민", "지역농협" 등). 목록 이름으로 맞춘 뒤 코드를 찾는다.
+    const bank = normalizeBankName(row.bankName);
+    const bankCode = bank ? TRANSFER_BANK_CODES[bank] : undefined;
     if (!bankCode) { skip(row.bankName ? `은행 코드 없음(${row.bankName})` : "은행 없음"); continue; }
     const accountNumber = (row.accountNumber ?? "").replace(/[\s-]/g, "");
     if (!/^\d{6,20}$/.test(accountNumber)) { skip("계좌번호 확인 필요"); continue; }
@@ -89,6 +94,7 @@ export function planTransfer(rows: TransferSource[], memoPrefix: string): Transf
     if (!accountHolder) { skip("예금주 없음"); continue; }
     lines.push({
       bankCode, accountNumber, amount: row.amount, accountHolder,
+      bizNo: /^\d{10}$/.test(row.bizNo ?? "") ? (row.bizNo as string) : "",
       memo: `${memoPrefix} ${row.brandName}`.trim().slice(0, 40),
     });
   }
@@ -103,7 +109,7 @@ export async function buildTransferXls(plan: TransferPlan, receiverText: string)
     TRANSFER_HEADER.map((h) => text(h)),
     ...plan.lines.map((line) => [
       text(line.bankCode), text(line.accountNumber), { t: "n", v: line.amount, z: "#,##0" }, text(line.accountHolder),
-      text(""), text(""), text(receiverText), text(line.memo),
+      text(line.bizNo), text(""), text(receiverText), text(line.memo),
     ]),
   ];
   const sheet = XLSX.utils.aoa_to_sheet(rows);

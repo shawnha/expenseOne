@@ -4,7 +4,7 @@
  */
 import Anthropic from "@anthropic-ai/sdk";
 import { zodOutputFormat } from "@anthropic-ai/sdk/helpers/zod";
-import { OCR_SYSTEM, TAX_INVOICE_OCR_PROMPT, buildOcrPrompt, ocrModelSchema, taxInvoiceModelSchema, toOcrFields, toTaxInvoiceOcrFields, toRotation } from "./prompt";
+import { OCR_SYSTEM, SETTLEMENT_OCR_PROMPT, TAX_INVOICE_OCR_PROMPT, buildOcrPrompt, ocrModelSchema, settlementModelSchema, taxInvoiceModelSchema, toOcrFields, toSettlementOcrFields, toTaxInvoiceOcrFields, toRotation } from "./prompt";
 import { heicToJpeg, isHeicMime, makeOutputImage, rotateJpeg, tileImageForModel, toJpegForModel, type Degrees } from "./image";
 import type { OcrFields, OcrResult } from "./types";
 
@@ -57,7 +57,7 @@ export interface OcrEngineConfig {
   effort?: "low" | "medium" | "high";
   /** 프롬프트의 "이 파일은 ○○입니다" 앞부분 */
   context?: string;
-  purpose?: "tax-invoice";
+  purpose?: "tax-invoice" | "settlement";
   /** 모델 호출 전체 시한. 기본 30000 (maxDuration 60s 안에서 끝나도록) */
   deadlineMs?: number;
   /** 로그 훅. 기본은 console (usage → info "[ocr]", error → error "[ocr] ...") */
@@ -83,8 +83,11 @@ export function createOcrEngine(config: OcrEngineConfig): OcrEngine {
   const deadlineMs = config.deadlineMs ?? OCR_DEFAULT_DEADLINE_MS;
   const log = config.onLog ?? defaultOcrLog;
   const taxInvoice = config.purpose === "tax-invoice";
-  const prompt = taxInvoice ? TAX_INVOICE_OCR_PROMPT : buildOcrPrompt({ context: config.context });
-  const outputFormat = taxInvoice ? zodOutputFormat(taxInvoiceModelSchema) : zodOutputFormat(ocrModelSchema);
+  const settlement = config.purpose === "settlement";
+  const prompt = taxInvoice ? TAX_INVOICE_OCR_PROMPT : settlement ? SETTLEMENT_OCR_PROMPT : buildOcrPrompt({ context: config.context });
+  const outputFormat = taxInvoice
+    ? zodOutputFormat(taxInvoiceModelSchema)
+    : settlement ? zodOutputFormat(settlementModelSchema) : zodOutputFormat(ocrModelSchema);
 
   let client: Anthropic | null = null;
   function getClient(): Anthropic {
@@ -131,6 +134,10 @@ export function createOcrEngine(config: OcrEngineConfig): OcrEngine {
       if (taxInvoice) {
         const data = taxInvoiceModelSchema.parse(output);
         return { fields: toTaxInvoiceOcrFields(data), rotation: toRotation(data.text_top) };
+      }
+      if (settlement) {
+        const data = settlementModelSchema.parse(output);
+        return { fields: toSettlementOcrFields(data), rotation: toRotation(data.text_top) };
       }
       const data = ocrModelSchema.parse(output);
       return { fields: toOcrFields(data), rotation: toRotation(data.text_top) };
