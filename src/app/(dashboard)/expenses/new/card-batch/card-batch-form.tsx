@@ -102,6 +102,13 @@ export default function CardBatchForm({ initialCompanies, myCategories = [], isA
   const [submitting, setSubmitting] = useState(false);
   const [createdTotal, setCreatedTotal] = useState(0);
 
+  // 묶음으로 올리기 — id 는 폼 세션당 한 번만 만든다(남은 건을 다시 올려도 같은 묶음에 붙게). 완전히 성공하면 새로 만든다.
+  const [bundleOn, setBundleOn] = useState(false);
+  const [bundleName, setBundleName] = useState("");
+  const [bundleNameTouched, setBundleNameTouched] = useState(false);
+  const bundleIdRef = useRef<string | null>(null);
+  const [bundleResult, setBundleResult] = useState<{ count: number; total: number } | null>(null);
+
   // 최신 값을 비동기 콜백에서 읽기 위한 ref
   const prefixRef = useRef(prefix);
   prefixRef.current = prefix;
@@ -259,6 +266,14 @@ export default function CardBatchForm({ initialCompanies, myCategories = [], isA
     setTitles((cur) => reapplyPrefix(items, cur, edited, value));
   };
 
+  const handleBundleToggle = (on: boolean) => {
+    setBundleOn(on);
+    // 이름을 아직 안 고쳤으면 제목 앞머리로 채워 준다.
+    if (on && !bundleNameTouched && !bundleName.trim() && prefix.trim()) {
+      setBundleName(prefix.trim().slice(0, TITLE_MAX));
+    }
+  };
+
   const handleTitleChange = (id: string, value: string) => {
     setTitles((cur) => ({ ...cur, [id]: value }));
     setEdited((cur) => new Set(cur).add(id));
@@ -299,6 +314,9 @@ export default function CardBatchForm({ initialCompanies, myCategories = [], isA
   const emptyTitleSelected = items.some((x) => selected.has(x.id) && !(titles[x.id] ?? "").trim());
   const overMax = selectedCount > CARD_BATCH_MAX;
 
+  const bundleNameTrim = bundleName.trim();
+  const bundleNameMissing = bundleOn && !bundleNameTrim;
+  const bundleNameTooLong = bundleOn && bundleNameTrim.length > TITLE_MAX;
   const titleTooLong = items.some((x) => selected.has(x.id) && (titles[x.id] ?? "").trim().length > TITLE_MAX);
   const stale = !loading && !!loadedRange && (loadedRange.from !== from || loadedRange.to !== to);
 
@@ -315,7 +333,11 @@ export default function CardBatchForm({ initialCompanies, myCategories = [], isA
             ? "제목이 비어 있는 건이 있습니다. 제목을 입력해주세요."
             : titleTooLong
               ? `제목은 ${TITLE_MAX}자 이내로 입력해주세요.`
-              : null;
+              : bundleNameMissing
+                ? "묶음 이름을 입력해주세요."
+                : bundleNameTooLong
+                  ? `묶음 이름은 ${TITLE_MAX}자 이내로 입력해주세요.`
+                  : null;
   const canSubmit = selectedCount > 0 && !blockReason && !submitting && !loading;
 
   // 사용자가 직접 건드린 것만 '수정됨'으로 본다(기본 선택은 제외).
@@ -327,12 +349,14 @@ export default function CardBatchForm({ initialCompanies, myCategories = [], isA
   const handleSubmit = async () => {
     if (!canSubmit) return;
     const picked = items.filter((x) => selected.has(x.id));
+    if (bundleOn && !bundleIdRef.current) bundleIdRef.current = crypto.randomUUID();
     const body: CardBatchRequest = {
       companyId,
       // 회사가 다르면 서버가 어차피 잇지 못한다 — 화면 경고와 같게 보내지 않는다.
       ...(selectedPlan && selectedPlan.companyId === companyId ? { planId: selectedPlan.id } : {}),
       category: category.trim(),
       items: picked.map((x) => ({ gowidTxId: x.id, title: (titles[x.id] ?? "").trim() })),
+      ...(bundleOn && bundleIdRef.current ? { bundle: { id: bundleIdRef.current, title: bundleNameTrim } } : {}),
     };
     setSubmitting(true);
     setStatusMessage("올리는 중입니다. 시간이 조금 걸릴 수 있습니다.");
@@ -365,6 +389,14 @@ export default function CardBatchForm({ initialCompanies, myCategories = [], isA
       const data = json.data as CardBatchResponse;
       if ((data.planLinked ?? 0) > 0) toast.success(`비용계획에 ${data.planLinked}건을 연결했습니다.`);
       if (data.planLinkError) toast.error(data.planLinkError);
+      if (data.bundle) setBundleResult({ count: data.bundle.count, total: data.bundle.total });
+      if (bundleOn && data.failed === 0) {
+        // 완전히 성공 — 다음에 올리는 건은 새 묶음으로.
+        bundleIdRef.current = null;
+        setBundleOn(false);
+        setBundleName("");
+        setBundleNameTouched(false);
+      }
       const okIds = new Set(data.results.filter((r) => r.ok).map((r) => r.gowidTxId));
       const failMap: Record<string, string> = {};
       for (const r of data.results) if (!r.ok) failMap[r.gowidTxId] = r.message;
@@ -457,6 +489,11 @@ export default function CardBatchForm({ initialCompanies, myCategories = [], isA
             <p className="text-footnote text-[var(--apple-secondary-label)] mt-1">
               영수증 첨부가 필요한 건은 비용 상세에서 붙일 수 있습니다.
             </p>
+            {bundleResult && (
+              <p className="text-footnote font-medium text-[var(--apple-label)] tabular-nums mt-2">
+                묶음 {bundleResult.count}건 · 합계 {formatAmount(bundleResult.total)}원
+              </p>
+            )}
           </div>
           <Link href="/expenses" className="block">
             <Button className="w-full sm:w-auto rounded-full h-12 px-8 text-[15px] font-semibold bg-[var(--apple-blue)] hover:bg-[color-mix(in_srgb,var(--apple-blue)_85%,black)]">
@@ -576,6 +613,39 @@ export default function CardBatchForm({ initialCompanies, myCategories = [], isA
               </div>
 
               <CategorySelectField value={category} onChange={setCategory} myCategories={myCategories} />
+
+              <div className="space-y-2">
+                <label className="flex min-h-11 items-center gap-2 cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={bundleOn}
+                    onChange={(e) => handleBundleToggle(e.target.checked)}
+                    className="size-5 rounded-md accent-[var(--apple-blue)]"
+                    aria-describedby="cb-bundle-help"
+                  />
+                  <span className="text-[14px] font-medium text-[var(--apple-label)]">하나로 묶어서 올리기</span>
+                </label>
+                <p id="cb-bundle-help" className="text-footnote text-[var(--apple-secondary-label)]">
+                  결제는 한 건씩 그대로 남고, 목록에는 한 줄로 보이고 슬랙에는 한 번만 올라가요.
+                </p>
+                {bundleOn && (
+                  <div className="space-y-1.5">
+                    <Label htmlFor="cb-bundle-name">묶음 이름</Label>
+                    <Input
+                      id="cb-bundle-name"
+                      value={bundleName}
+                      onChange={(e) => {
+                        setBundleName(e.target.value);
+                        setBundleNameTouched(true);
+                      }}
+                      placeholder="예: 밴쿠버 출장 11월"
+                      maxLength={TITLE_MAX}
+                      aria-invalid={bundleNameMissing}
+                      className="h-11"
+                    />
+                  </div>
+                )}
+              </div>
 
               <div className="space-y-1.5">
                 <Label htmlFor="cb-prefix">제목 앞머리</Label>
