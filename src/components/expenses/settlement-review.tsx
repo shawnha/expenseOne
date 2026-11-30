@@ -9,6 +9,7 @@ import { ExpenseReviewNavigation, SettlementTab } from "@/components/expenses/se
 import { Pagination } from "@/components/expenses/pagination";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { SettlementTransferPanel } from "@/components/expenses/settlement-transfer-panel";
 import { formatExpenseAmount, formatKRW } from "@/lib/utils/expense-utils";
 import { prePaidSplit } from "@/lib/utils/pre-paid";
 import { DOCUMENT_TYPE_OPTIONS } from "@/lib/validations/expense-form";
@@ -102,6 +103,9 @@ export async function SettlementReview({ params }: {
             <Search aria-hidden="true" />조회
           </Button>
         </form>
+        {isAdmin && !showRequests && (
+          <SettlementTransferPanel key={companyId ?? "none"} companyId={companyId ?? null} companyName={company?.name ?? null} month={month} />
+        )}
         <div className="flex flex-wrap items-center justify-between gap-2 text-sm text-[var(--apple-secondary-label)]">
           <p>{showRequests ? "입금요청" : "정산 대상"} <span className="font-semibold tabular-nums text-[var(--apple-label)]">{total}건</span></p>
           {showRequests && search ? (

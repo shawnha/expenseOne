@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { CreditCard, Banknote, ArrowRight, Undo2, ReceiptText, CalendarPlus, Layers } from "lucide-react";
+import { CreditCard, Banknote, ArrowRight, Undo2, ReceiptText, CalendarPlus, Layers, ListChecks } from "lucide-react";
 import { TiltCard } from "@/components/layout/tilt-card";
 // 계획 데이터는 서버에서 읽고, 클라이언트에는 직렬화한 목록만 넘긴다.
 import { PlansNavGate } from "@/components/plans/plans-nav-gate";
@@ -34,6 +34,12 @@ const expenseTypes = [
     description: "출장 등 결제가 많을 때 골라서 한 번에 올리기",
     href: "/expenses/new/card-batch",
     icon: <Layers className="size-6 text-[var(--apple-orange)]" />,
+  },
+  {
+    title: "브랜드 정산 한 번에",
+    description: "여러 브랜드 정산을 한 번에 입금요청합니다. 지난달 계좌를 불러올 수 있어요.",
+    href: "/expenses/new/settlement",
+    icon: <ListChecks className="size-6 text-[var(--apple-purple)]" />,
   },
 ] as const;
 
