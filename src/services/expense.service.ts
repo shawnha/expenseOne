@@ -52,6 +52,7 @@ import {
 } from "./notification.service";
 import { notifySlackCorporateCard, notifySlackDepositRequest, notifySlackRefund, updateSlackExpenseMessage, deleteSlackExpenseMessage } from "./slack.service";
 import { sendPushToAdmins } from "./push.service";
+import { expenseBundleItems, expenseBundles } from "@/lib/db/schema-expense-bundle";
 import { AppError } from "./attachment.service";
 import { getExchangeRate, convertToKRW } from "./exchange-rate.service";
 import { formatExpenseAmount } from "@/lib/utils/expense-utils";
@@ -110,6 +111,8 @@ export async function createExpense(
   userName: string,
   userEmail: string,
   userCompanyId?: string | null,
+  /** 법카 묶음 올리기: 건마다 슬랙·푸시를 보내지 않는다(묶음이 끝나고 한 번 보낸다). 다른 호출은 기본값 그대로. */
+  opts: { skipNotify?: boolean } = {},
 ) {
   const isCorporateCard = input.type === "CORPORATE_CARD";
   // 폼에서 고른 회사를 그대로 사용한다. 소속과 비용 귀속 법인이 다른 경우가
@@ -239,7 +242,9 @@ export async function createExpense(
 
   // Await notifications to prevent Vercel serverless from killing them
   // Save Slack message ts for future updates
-  if (isCorporateCard) {
+  if (isCorporateCard && opts.skipNotify) {
+    // 묶음 — createCardBatch 가 끝에 한 번 보낸다
+  } else if (isCorporateCard) {
     const [slackResult] = await Promise.allSettled([
       notifySlackCorporateCard({
         submitterEmail: userEmail,
@@ -470,7 +475,15 @@ const awaitingPayment = and(
 // ---------------------------------------------------------------------------
 // getExpenses -- list with filters, sort, pagination
 // ---------------------------------------------------------------------------
-type ExpenseListQuery = ExpenseQueryInput & { includeRemainingPaymentDates?: boolean };
+type ExpenseListQuery = ExpenseQueryInput & {
+  includeRemainingPaymentDates?: boolean;
+  /**
+   * 묶음(0040)을 한 줄로 접는다 — 같은 묶음에서 조건에 맞는 비용 중 가장 최근 것 한 줄만 남기고 건수·합계를 붙인다.
+   * 페이지 나누기 전에 SQL 에서 접으므로 묶음이 두 페이지에 걸쳐 쪼개지지 않는다. total 은 줄(묶음) 수, totalAmount 는 비용 합 그대로.
+   * 목록 화면(/expenses, /admin/expenses)만 켠다. 다른 호출은 예전과 똑같다.
+   */
+  collapseBundles?: boolean;
+};
 
 export function getExpenses(
   query: ExpenseListQuery,
@@ -589,8 +602,13 @@ async function listExpenses(query: ExpenseListQuery, userId: string, scope: "own
     conditions.push(not(awaitingPayment));
   }
 
+  if (query.bundle) {
+    conditions.push(sql`${expenses.id} IN (SELECT bi.expense_id FROM expenseone.expense_bundle_items bi WHERE bi.bundle_id = ${query.bundle}::uuid)`);
+  }
+
   const whereClause =
     conditions.length > 0 ? and(...conditions) : undefined;
+  const collapse = query.collapseBundles === true && !query.bundle;
 
   // Build ORDER BY
   const sortColumn = query.sortBy ?? "createdAt";
@@ -621,9 +639,72 @@ async function listExpenses(query: ExpenseListQuery, userId: string, scope: "own
     .groupBy(attachments.expenseId)
     .as("att_count");
 
+  // 묶음 접기: 조건에 맞는 비용을 묶음(없으면 자기 자신)별로 나눠 대표 한 줄(rn=1)과 건수·합계를 구한다.
+  const groupKey = sql`coalesce(${expenseBundleItems.bundleId}, ${expenses.id})`;
+  const heads = db
+    .select({
+      headId: sql<string>`${expenses.id}`.as("head_id"),
+      bundleId: sql<string | null>`${expenseBundleItems.bundleId}`.as("head_bundle_id"),
+      rn: sql<number>`row_number() OVER (PARTITION BY ${groupKey} ORDER BY ${expenses.createdAt} DESC, ${expenses.id} DESC)`.as("head_rn"),
+      memberCount: sql<number>`count(*) OVER (PARTITION BY ${groupKey})`.as("head_member_count"),
+      memberTotal: sql<string>`sum(${signedAmount}) OVER (PARTITION BY ${groupKey})`.as("head_member_total"),
+    })
+    .from(expenses)
+    .leftJoin(expenseBundleItems, eq(expenseBundleItems.expenseId, expenses.id))
+    .where(whereClause)
+    .as("bundle_heads");
+
+  const listSelect = {
+    expense: expenses,
+    submitter: {
+      id: users.id,
+      name: users.name,
+      email: users.email,
+    },
+    attachmentCount: attachmentCountSq.attachmentCount,
+    companyName: companies.name,
+    companySlug: companies.slug,
+    prePaidFixedAmount: expensePrePaidAmounts.amount,
+    remainingPaymentDates: query.includeRemainingPaymentDates ? remainingPaymentDateLabels : sql<null>`NULL`,
+  };
+  const listOrder = query.pending === "only"
+    // 처리 대기는 긴급 먼저, 그다음 입금 기일이 급한 순, 기일이 없으면 오래 기다린 순.
+    ? [urgentPriority, sql`${expenses.dueDate} ASC NULLS LAST`, asc(expenses.createdAt)]
+    : query.status === "SUBMITTED"
+      ? [remainingPaymentPriority, urgentPriority, orderFn(orderColumn)]
+      : [remainingPaymentPriority, orderFn(orderColumn)];
+
+  type BundleInfo = { id: string; title: string; count: number; total: number };
+  const collapsedRows = collapse
+    ? db
+        .select({
+          ...listSelect,
+          bundleId: heads.bundleId,
+          bundleTitle: expenseBundles.title,
+          memberCount: heads.memberCount,
+          memberTotal: heads.memberTotal,
+        })
+        .from(expenses)
+        .innerJoin(heads, and(eq(heads.headId, expenses.id), eq(heads.rn, 1)))
+        .leftJoin(expenseBundles, eq(expenseBundles.id, heads.bundleId))
+        .leftJoin(users, eq(expenses.submittedById, users.id))
+        .leftJoin(attachmentCountSq, eq(expenses.id, attachmentCountSq.expenseId))
+        .leftJoin(companies, eq(expenses.companyId, companies.id))
+        .leftJoin(expensePrePaidAmounts, eq(expensePrePaidAmounts.expenseId, expenses.id))
+        .orderBy(...listOrder)
+        .limit(limit)
+        .offset(offset)
+        .then((rows) => rows.map((r) => ({
+          ...r,
+          bundle: r.bundleId
+            ? ({ id: r.bundleId, title: r.bundleTitle ?? "묶음", count: Number(r.memberCount), total: Number(r.memberTotal) } satisfies BundleInfo)
+            : null,
+        })))
+    : null;
+
   // Execute queries in parallel
   const [items, totalResult, amountResult] = await Promise.all([
-    db
+    collapsedRows ?? db
       .select({
         expense: expenses,
         submitter: {
@@ -653,7 +734,9 @@ async function listExpenses(query: ExpenseListQuery, userId: string, scope: "own
       )
       .limit(limit)
       .offset(offset),
-    db.select({ count: count() }).from(expenses).where(whereClause),
+    collapse
+      ? db.select({ count: count() }).from(heads).where(eq(heads.rn, 1))
+      : db.select({ count: count() }).from(expenses).where(whereClause),
     // 반품(REFUND)은 차감 처리된 net 합계
     db
       .select({ totalAmount: sql<string>`coalesce(sum(${signedAmount}), 0)` })
@@ -673,6 +756,7 @@ async function listExpenses(query: ExpenseListQuery, userId: string, scope: "own
       companyName: row.companyName ?? null,
       companySlug: row.companySlug ?? null,
       ...(query.includeRemainingPaymentDates && { remainingPaymentDates: row.remainingPaymentDates }),
+      bundle: ("bundle" in row ? (row.bundle as BundleInfo | null) : null),
     })),
     meta: {
       page,

@@ -29,6 +29,12 @@ const bodySchema = z.object({
     .min(1, "올릴 결제를 골라주세요.")
     .max(CARD_BATCH_MAX, `한 번에 ${CARD_BATCH_MAX}건까지 올릴 수 있습니다.`),
   planId: z.string().uuid().nullish(),
+  bundle: z
+    .object({
+      id: z.string().uuid(),
+      title: z.string().trim().min(1, "묶음 이름을 입력해주세요.").max(200, "묶음 이름은 200자 이내로 입력해주세요."),
+    })
+    .nullish(),
 });
 
 export async function POST(request: NextRequest) {

@@ -38,6 +38,11 @@ export interface CardBatchRequest {
   items: Array<{ gowidTxId: string; title: string; description?: string | null }>;
   /** 비용계획 「법카로 썼어요」에서 왔으면 그 계획. 올린 비용을 한 번에 잇는다(라우트가 linkExpenses 로). */
   planId?: string | null;
+  /**
+   * 묶음으로 올리기. id 는 브라우저가 만든 uuid — 시간 초과로 남은 건을 다시 올려도 같은 묶음에 붙는다.
+   * 묶음이면 건마다 슬랙·푸시를 보내지 않고 끝에 묶음 한 번만 보낸다.
+   */
+  bundle?: { id: string; title: string } | null;
 }
 
 export type CardBatchItemResult =
@@ -53,6 +58,8 @@ export interface CardBatchResponse {
   planLinked?: number;
   /** 연결이 하나도 안 됐을 때 이유(사람이 읽는 말). */
   planLinkError?: string | null;
+  /** 묶음으로 올렸을 때 그 묶음(건수는 지금까지 묶음에 든 전체) */
+  bundle?: { id: string; count: number; total: number } | null;
 }
 
 /** 한 번에 올릴 수 있는 최대 건수 */
