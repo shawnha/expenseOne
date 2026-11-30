@@ -16,6 +16,8 @@ import {
   ImageIcon,
   Download,
   Lock,
+  Check,
+  ChevronsUpDown,
 } from "lucide-react";
 import Link from "next/link";
 
@@ -24,6 +26,15 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { Calendar } from "@/components/ui/calendar";
+import {
+  Command,
+  CommandEmpty,
+  CommandGroup,
+  CommandInput,
+  CommandItem,
+  CommandList,
+} from "@/components/ui/command";
+import { BANK_LIST, normalizeBankName } from "@/lib/banks";
 import {
   Popover,
   PopoverContent,
@@ -582,6 +593,7 @@ function DepositRequestEditForm({
   const [fileError, setFileError] = useState<string | null>(null);
   const [docTypeErrors, setDocTypeErrors] = useState<Record<string, boolean>>({});
   const [dueDateOpen, setDueDateOpen] = useState(false);
+  const [bankOpen, setBankOpen] = useState(false);
   const [companyId, setCompanyId] = useState<string>(expense.companyId ?? "");
   const [userCompanyId, setUserCompanyId] = useState<string | null>(null);
 
@@ -1045,7 +1057,70 @@ function DepositRequestEditForm({
           <div className="space-y-5">
             <div className="space-y-1.5">
               <Label htmlFor="bankName">은행명 <span className="text-[var(--apple-red)]">*</span></Label>
-              <Input id="bankName" placeholder="예: 국민은행" aria-invalid={!!errors.bankName} {...register("bankName")} />
+              <Controller
+                name="bankName"
+                control={control}
+                render={({ field }) => {
+                  const current = field.value ?? "";
+                  const notInList = current !== "" && !(BANK_LIST as readonly string[]).includes(current);
+                  const suggested = notInList ? normalizeBankName(current) : null;
+                  const banks = suggested
+                    ? [suggested, ...BANK_LIST.filter((b) => b !== suggested)]
+                    : [...BANK_LIST];
+                  return (
+                    <>
+                      <Popover open={bankOpen} onOpenChange={setBankOpen}>
+                        <PopoverTrigger
+                          id="bankName"
+                          aria-invalid={!!errors.bankName}
+                          className={cn(
+                            "flex h-10 w-full items-center justify-between rounded-xl border border-[var(--apple-separator)] bg-[var(--apple-secondary-system-background)] px-3 text-sm transition-colors hover:bg-[rgba(0,0,0,0.03)] dark:hover:bg-[rgba(255,255,255,0.05)]",
+                            !field.value && "text-[var(--apple-secondary-label)]",
+                            errors.bankName && "border-[var(--apple-red)] ring-2 ring-[rgba(255,59,48,0.2)]"
+                          )}
+                        >
+                          {field.value || "은행 선택"}
+                          <ChevronsUpDown className="size-4 text-[var(--apple-secondary-label)] shrink-0" />
+                        </PopoverTrigger>
+                        <PopoverContent className="w-[--radix-popover-trigger-width] p-0" align="start">
+                          <Command>
+                            <CommandInput placeholder="은행 검색..." />
+                            <CommandList>
+                              <CommandEmpty>검색 결과가 없습니다.</CommandEmpty>
+                              <CommandGroup>
+                                {banks.map((bank) => (
+                                  <CommandItem
+                                    key={bank}
+                                    value={bank}
+                                    onSelect={() => {
+                                      field.onChange(bank);
+                                      setBankOpen(false);
+                                    }}
+                                    data-checked={field.value === bank}
+                                  >
+                                    {bank}
+                                    {bank === suggested && (
+                                      <span className="ml-2 text-xs text-[var(--apple-blue)]">추천</span>
+                                    )}
+                                    {field.value === bank && (
+                                      <Check className="ml-auto size-4 text-[var(--apple-blue)]" />
+                                    )}
+                                  </CommandItem>
+                                ))}
+                              </CommandGroup>
+                            </CommandList>
+                          </Command>
+                        </PopoverContent>
+                      </Popover>
+                      {notInList && (
+                        <p className="text-xs text-[var(--apple-secondary-label)]">
+                          목록에 없는 은행 이름이에요. 목록에서 다시 골라 주세요.
+                        </p>
+                      )}
+                    </>
+                  );
+                }}
+              />
               {errors.bankName && <p className="text-xs text-[var(--apple-red)]">{errors.bankName.message}</p>}
             </div>
             <div className="space-y-1.5">
