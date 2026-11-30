@@ -75,6 +75,18 @@ export async function POST(request: NextRequest) {
         : null;
     // 알림으로 연 법카 폼(?gowidTxId=)이면 비용을 만들기 **전에** 그 결제를 잡는다 — 이미 다른 경로(한 번에
     // 올리기 등)로 올라간 결제면 여기서 멈춘다. 예전엔 비용을 먼저 만들고 나중에 consume 해서 두 번 올라갔다.
+    // 「브랜드 정산 한 번에 올리기」에서 온 건이면 {brandName, month}가 같이 온다. 중복(같은 법인·월·브랜드)은 만들기 **전에** 막는다.
+    let settlement: import("@/lib/validations/brand-settlement").SettlementSubject | null = null;
+    if (body?.settlement != null) {
+      if (parsed.data.type !== "DEPOSIT_REQUEST") return errorResponse("VALIDATION_ERROR", "정산은 입금요청으로만 올릴 수 있습니다.");
+      if (!parsed.data.companyId) return errorResponse("VALIDATION_ERROR", "정산할 법인을 선택해주세요.");
+      const { settlementSubjectSchema } = await import("@/lib/validations/brand-settlement");
+      const subject = settlementSubjectSchema.safeParse(body.settlement);
+      if (!subject.success) return errorResponse("VALIDATION_ERROR", "브랜드명과 정산월을 확인해주세요.");
+      settlement = subject.data;
+      const { assertNoActiveSettlement } = await import("@/services/brand-settlement.service");
+      await assertNoActiveSettlement(parsed.data.companyId, settlement);
+    }
     const gowidTxIdParam = new URL(request.url).searchParams.get("gowidTxId");
     const gowidTxId =
       gowidTxIdParam && parsed.data.type === "CORPORATE_CARD" ? validateUUID(gowidTxIdParam) : null;
@@ -124,6 +136,19 @@ export async function POST(request: NextRequest) {
       }
     }
 
+    // 정산 대상 연결. 실패하면 요청은 그대로 두고 응답에 알린다(관리자가 요청 상세에서 다시 등록할 수 있다).
+    let settlementLinked: boolean | undefined;
+    if (settlement && expense.id) {
+      settlementLinked = false;
+      try {
+        const { attachSettlementToOwnRequest } = await import("@/services/brand-settlement.service");
+        await attachSettlementToOwnRequest(expense.id, user.id, settlement);
+        settlementLinked = true;
+      } catch (err) {
+        console.error("[BrandSettlement] link after create failed:", err instanceof Error ? err.name : "unknown");
+      }
+    }
+
     // 법카 폼의 「정기 결제」 체크(0031). 표시 규칙은 markCardSubscription 한 곳. 실패해도 비용은 그대로 둔다.
     let subscriptionMarked: boolean | undefined;
     if (body?.cardSubscription === true && parsed.data.type === "CORPORATE_CARD" && expense.id) {
@@ -144,6 +169,7 @@ export async function POST(request: NextRequest) {
     const extra = {
       ...(planLinked === undefined ? {} : { planLinked }),
       ...(subscriptionMarked === undefined ? {} : { subscriptionMarked }),
+      ...(settlementLinked === undefined ? {} : { settlementLinked }),
     };
     return NextResponse.json({ data: { ...expense, ...extra } }, { status: 201 });
   } catch (err) {

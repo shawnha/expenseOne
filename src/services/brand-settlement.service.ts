@@ -248,3 +248,102 @@ export async function getSettlementReview(userId: string, filters: {
   const total = rows[0]?.total ?? 0;
   return { rows, total, totalPages: Math.ceil(total / PAGE_SIZE) };
 }
+
+// ---------------------------------------------------------------------------
+// 브랜드 정산 한 번에 올리기 (/expenses/new/settlement)
+//
+// 요청 한 건 = 입금요청 한 건 + 정산 대상 한 줄(brand_settlement_subjects, REQUEST).
+// 만들기는 POST /api/expenses 한 건씩 — 응답이 끊겨도 중복은 그 한 줄로 끝난다.
+// ---------------------------------------------------------------------------
+
+/** 같은 법인·정산월·브랜드로 살아 있는(대기·승인) 요청이 이미 있으면 막는다. PK가 막아주지 않는다. */
+export async function assertNoActiveSettlement(companyId: string, subject: SettlementSubject) {
+  const rows = rowsOf<{ title: string }>(await db.execute(sql`
+    SELECT e.title
+    FROM expenseone.brand_settlement_subjects s
+    JOIN expenseone.expenses e ON e.id = s.source_id AND e.company_id = s.company_id
+    WHERE s.source_type = 'REQUEST' AND s.company_id = ${companyId}::uuid
+      AND s.period_month = ${`${subject.month}-01`}::date
+      AND lower(btrim(s.brand_name)) = lower(btrim(${subject.brandName}))
+      AND e.status IN ('SUBMITTED', 'APPROVED')
+    LIMIT 1
+  `));
+  if (rows[0]) {
+    throw new AppError("VALIDATION_ERROR", `${subject.brandName} ${subject.month} 정산은 이미 올라가 있습니다. (${rows[0].title})`);
+  }
+}
+
+/** 방금 만든 본인 입금요청에 정산 대상을 단다. 법인은 요청에서 읽는다. */
+export async function attachSettlementToOwnRequest(expenseId: string, actorId: string, subject: SettlementSubject) {
+  await db.transaction(async (tx) => {
+    const [request] = await tx.select({ companyId: expenses.companyId, submittedById: expenses.submittedById })
+      .from(expenses)
+      .where(and(eq(expenses.id, expenseId), eq(expenses.type, "DEPOSIT_REQUEST")))
+      .for("update");
+    if (!request || request.submittedById !== actorId) throw new AppError("NOT_FOUND", "입금요청을 찾을 수 없습니다.");
+    await updateSubject(tx, "REQUEST", expenseId, request.companyId, actorId, subject);
+  });
+}
+
+export interface PreviousSettlement {
+  brandName: string;
+  month: string;
+  bankName: string | null;
+  accountHolder: string | null;
+  accountNumber: string | null;
+  category: string;
+}
+
+/**
+ * 내가 올렸던 브랜드 정산을 브랜드별 가장 최근 것 하나씩. 계좌·카테고리만 채우는 용도라 금액은 주지 않는다.
+ * 반려·취소된 요청의 계좌는 틀렸을 수 있어 뺀다.
+ */
+export async function getMyPreviousSettlements(userId: string, companyId: string, beforeMonth: string) {
+  return rowsOf<PreviousSettlement>(await db.execute(sql`
+    SELECT DISTINCT ON (lower(btrim(s.brand_name)))
+      s.brand_name AS "brandName", to_char(s.period_month, 'YYYY-MM') AS month,
+      e.bank_name AS "bankName", e.account_holder AS "accountHolder", e.account_number AS "accountNumber",
+      e.category
+    FROM expenseone.brand_settlement_subjects s
+    JOIN expenseone.expenses e ON e.id = s.source_id AND e.company_id = s.company_id
+    WHERE s.source_type = 'REQUEST' AND s.company_id = ${companyId}::uuid
+      AND e.submitted_by_id = ${userId}::uuid AND e.type = 'DEPOSIT_REQUEST'
+      AND e.status IN ('SUBMITTED', 'APPROVED')
+      AND s.period_month < ${`${beforeMonth}-01`}::date
+    ORDER BY lower(btrim(s.brand_name)), s.period_month DESC, e.created_at DESC
+  `)).sort((a, b) => a.brandName.localeCompare(b.brandName, "ko"));
+}
+
+export interface TransferRow {
+  id: string;
+  brandName: string;
+  title: string;
+  status: ExpenseStatus;
+  amount: number;
+  currency: string;
+  isPrePaid: boolean;
+  bankName: string | null;
+  accountHolder: string | null;
+  accountNumber: string | null;
+}
+
+/**
+ * 대량이체 파일에 들어갈 정산 요청(관리자 전용 — 계좌가 나간다). 정산 대상으로 등록된 입금요청만.
+ * 반려·취소는 빼고, 어느 상태를 넣을지는 호출부가 고른다.
+ */
+export async function getSettlementTransferRows(filters: {
+  month: string;
+  companyId: string;
+  statuses: ExpenseStatus[];
+}) {
+  return rowsOf<TransferRow>(await db.execute(sql`
+    SELECT e.id, s.brand_name AS "brandName", e.title, e.status, e.amount, e.currency, e.is_pre_paid AS "isPrePaid",
+           e.bank_name AS "bankName", e.account_holder AS "accountHolder", e.account_number AS "accountNumber"
+    FROM expenseone.brand_settlement_subjects s
+    JOIN expenseone.expenses e ON e.id = s.source_id AND e.company_id = s.company_id AND e.type = 'DEPOSIT_REQUEST'
+    WHERE s.source_type = 'REQUEST' AND s.company_id = ${filters.companyId}::uuid
+      AND s.period_month = ${`${filters.month}-01`}::date
+      AND e.status IN (${sql.join(filters.statuses.map((s) => sql`${s}::expenseone.expense_status`), sql`, `)})
+    ORDER BY s.brand_name, e.created_at, e.id
+  `));
+}
