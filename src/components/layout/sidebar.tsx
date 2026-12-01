@@ -21,6 +21,7 @@ import {
   FileText,
   Repeat,
   ReceiptText,
+  FileCheck2,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { ExpenseOneLogo } from "@/components/layout/expense-one-logo";
@@ -67,6 +68,7 @@ const adminNavGroups: NavItem[][] = [
     { label: "사업소득", href: "/admin/freelancers", icon: <UserCheck className="size-[18px] [stroke-width:1.8]" /> },
     { label: "마트/약국", href: "/admin/mart-pharmacy", icon: <ShoppingBag className="size-[18px] [stroke-width:1.8]" /> },
     { label: "사입 계산서", href: "/admin/purchase-invoice", icon: <FileText className="size-[18px] [stroke-width:1.8]" /> },
+    { label: "계산서 대조", href: "/admin/invoice-check", icon: <FileCheck2 className="size-[18px] [stroke-width:1.8]" /> },
   ],
   [
     { label: "사용자 관리", href: "/admin/users", icon: <Users className="size-[18px] [stroke-width:1.8]" /> },
