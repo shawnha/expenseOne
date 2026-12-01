@@ -146,7 +146,6 @@ export function InvoiceCheckClient({ month, company }: { month: string; company?
     { key: "all", label: "전체", count: counts.all },
   ];
 
-  const twoDaysAgo = Date.now() - 2 * 24 * 60 * 60 * 1000;
 
   return (
     <div className="flex flex-col gap-4 sm:gap-5">
@@ -174,21 +173,16 @@ export function InvoiceCheckClient({ month, company }: { month: string; company?
 
       {view && (
         <p className="flex flex-wrap items-center gap-x-1.5 gap-y-1 text-[12px] text-[var(--apple-secondary-label)]">
-          <span>계산서 기준:</span>
-          {view.freshness.map((f, i) => {
-            const stale = !f.loadedAt || new Date(f.loadedAt).getTime() < twoDaysAgo;
-            return (
-              <span key={f.entityCode} className="inline-flex items-center gap-1 tabular-nums">
-                {i > 0 && <span aria-hidden="true">·</span>}
-                <span className={stale ? "font-medium text-[var(--apple-orange)]" : undefined}>
-                  {ENTITY_LABEL[f.companySlug] ?? f.entityCode} {f.loadedAt ? kstShort(f.loadedAt) : "기록 없음"}
-                </span>
-                {stale && (
-                  <span className="rounded-full bg-[var(--apple-orange)]/15 px-1.5 py-0.5 text-[11px] font-medium text-[var(--apple-orange)]">오래됨</span>
-                )}
+          {/* 적재 실행 시각이 아니라 마지막으로 새 계산서가 들어온 시각이다(계산서가 없는 날은 그대로). */}
+          <span>마지막으로 들어온 계산서:</span>
+          {view.freshness.map((f, i) => (
+            <span key={f.entityCode} className="inline-flex items-center gap-1 tabular-nums">
+              {i > 0 && <span aria-hidden="true">·</span>}
+              <span>
+                {ENTITY_LABEL[f.companySlug] ?? f.entityCode} {f.loadedAt ? kstShort(f.loadedAt) : "기록 없음"}
               </span>
-            );
-          })}
+            </span>
+          ))}
         </p>
       )}
 

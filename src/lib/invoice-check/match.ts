@@ -82,32 +82,49 @@ function clean(s: string): string {
   return s.toLowerCase().replace(CORP_MARKERS, "").replace(/[\s\-_.,·&'"()[\]{}]/g, "");
 }
 
-/** 이름 후보들: 괄호 밖 / 괄호 안 / 띄어 쓴 조각(대표자+상호). 2글자 미만은 버린다. */
-export function nameKeys(raw: string | null | undefined): string[] {
-  if (!raw) return [];
-  const s = raw.replace(CORP_MARKERS, " ");
-  const out = new Set<string>();
-  out.add(clean(s));
-  const inner = [...s.matchAll(/\(([^)]*)\)?/g)].map((m) => m[1] ?? "");
-  const outer = s.replace(/\([^)]*\)?/g, " ");
-  out.add(clean(outer));
-  for (const p of inner) out.add(clean(p));
-  for (const tok of outer.split(/\s+/)) out.add(clean(tok));
-  return [...out].filter((k) => k.length >= 2);
+/** 상호에 흔히 붙는 말 — 띄어 쓴 조각이 이것뿐이면 상대방을 가리지 못한다. */
+const GENERIC_TOKENS = new Set([
+  "코리아", "korea", "컴퍼니", "company", "코퍼레이션", "corporation", "corp", "인터내셔날", "인터내셔널", "international",
+  "스튜디오", "studio", "그룹", "group", "디자인", "design", "글로벌", "global", "본사", "지점", "대표", "inc", "co", "ltd",
+]);
+
+interface NameKeys {
+  /** 이름 전체(괄호 안·밖 각각) — 3글자 이상이면 포함 관계도 같은 이름으로 본다. */
+  full: string[];
+  /** 띄어 쓴 조각(대표자+상호) — 똑같을 때만, 흔한 말은 뺀다. */
+  tokens: string[];
 }
 
-/** 같은 이름인지: 같거나, 3글자 이상 키가 다른 키에 통째로 들어 있으면. */
+/** 이름 후보들: 괄호 밖 / 괄호 안 / 띄어 쓴 조각(대표자+상호). 2글자 미만은 버린다. */
+export function nameKeys(raw: string | null | undefined): NameKeys {
+  if (!raw) return { full: [], tokens: [] };
+  const s = raw.replace(CORP_MARKERS, " ");
+  const full = new Set<string>([clean(s)]);
+  const outer = s.replace(/\([^)]*\)?/g, " ");
+  full.add(clean(outer));
+  for (const m of s.matchAll(/\(([^)]*)\)?/g)) full.add(clean(m[1] ?? ""));
+  const tokens = new Set<string>();
+  const parts = outer.split(/\s+/).map(clean).filter(Boolean);
+  if (parts.length > 1) for (const t of parts) tokens.add(t);
+  const ok = (k: string) => k.length >= 2 && !GENERIC_TOKENS.has(k);
+  return { full: [...full].filter(ok), tokens: [...tokens].filter(ok) };
+}
+
+/** 같은 이름인지: 같거나, 3글자 이상 전체 이름이 다른 전체 이름에 통째로 들어 있거나, 띄어 쓴 조각이 똑같으면. */
 export function namesMatch(a: string | null | undefined, b: string | null | undefined): boolean {
   const ka = nameKeys(a);
   const kb = nameKeys(b);
-  for (const x of ka) {
-    for (const y of kb) {
+  for (const x of ka.full) {
+    for (const y of kb.full) {
       if (x === y) return true;
       if (x.length >= 3 && y.includes(x)) return true;
       if (y.length >= 3 && x.includes(y)) return true;
     }
   }
-  return false;
+  const all = (k: NameKeys) => new Set([...k.full, ...k.tokens]);
+  const fa = all(ka);
+  const fb = all(kb);
+  return ka.tokens.some((t) => fb.has(t)) || kb.tokens.some((t) => fa.has(t));
 }
 
 /** 법인 표시가 없고 한글 2~4글자뿐이면 개인 계좌로 본다. */

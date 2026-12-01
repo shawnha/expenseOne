@@ -28,6 +28,9 @@ describe("이름 맞추기", () => {
     assert.ok(!namesMatch("박지윤", "씬웍스 (SceneWorks)"));
     assert.ok(!namesMatch("김현우", "킹메이커"));
     assert.ok(!namesMatch("(주)백상", "(주)백상사"), "2글자 키는 통째로 같을 때만");
+    assert.ok(!namesMatch("트러스트 컴퍼니", "킹메이커컴퍼니"), "흔한 말(컴퍼니) 조각으로 맞추지 않는다");
+    assert.ok(!namesMatch("에이비 코리아", "주식회사 한아원코리아"), "흔한 말(코리아) 조각으로 맞추지 않는다");
+    assert.ok(!namesMatch("김병준 스튜디오", "메이 스튜디오"));
   });
   it("개인 계좌", () => {
     assert.ok(looksPersonal("빙근희"));
