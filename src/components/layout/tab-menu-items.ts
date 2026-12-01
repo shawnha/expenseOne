@@ -12,6 +12,7 @@ export type TabMenuIconKey =
   | "user-check"
   | "shopping-bag"
   | "file-text"
+  | "file-check"
   | "users"
   | "building"
   | "credit-card"
@@ -74,6 +75,7 @@ function linksFor(isAdmin: boolean): TabMenuLink[] {
     g("settle", { kind: "link", label: "사업소득", href: "/admin/freelancers", icon: "user-check" }),
     g("settle", { kind: "link", label: "마트/약국", href: "/admin/mart-pharmacy", icon: "shopping-bag" }),
     g("settle", { kind: "link", label: "사입 계산서", href: "/admin/purchase-invoice", icon: "file-text" }),
+    g("settle", { kind: "link", label: "계산서 대조", href: "/admin/invoice-check", icon: "file-check" }),
     g("admin", { kind: "link", label: "사용자 관리", href: "/admin/users", icon: "users" }),
     g("admin", { kind: "link", label: "부서 관리", href: "/admin/departments", icon: "building" }),
     g("admin", { kind: "link", label: "고위드 카드", href: "/admin/gowid", icon: "credit-card" }),
