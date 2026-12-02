@@ -32,7 +32,6 @@ import {
 import { cn } from "@/lib/utils";
 import { CompanyBadge } from "@/components/companies/company-badge";
 import { formatKRW } from "@/lib/utils/expense-utils";
-import { monthKeyOf } from "@/lib/plans/diff";
 import { erpMenuLabel } from "@/lib/plans/erp";
 import { paidMenuLabel } from "@/lib/plans/paid";
 import { CHANGE_KIND_LABEL, changeShortText, type ChangeKind } from "@/lib/plans/changes";
@@ -138,7 +137,7 @@ export function PlanCardItem({ card, showCompany = false, showProject = true }: 
   const withErpLock = useSubmitLock();
   /** 지급 완료 표시도 마찬가지. */
   const withPaidLock = useSubmitLock();
-  const isDragging = board?.dragging?.id === card.id;
+  const isDragging = board?.dragging?.byId[card.id] === true;
 
   const surfaceRef = useRef<HTMLDivElement>(null);
   const menuButtonRef = useRef<HTMLButtonElement>(null);
@@ -323,9 +322,10 @@ export function PlanCardItem({ card, showCompany = false, showProject = true }: 
       }
       e.dataTransfer.effectAllowed = "move";
       e.dataTransfer.setData("text/plain", card.id);
-      board.setDragging({ id: card.id, month: monthKeyOf(card.plannedDate), projectId: card.projectId });
+      // 여러 장을 끌 때의 「3개」 그림은 보드(month-board)가 dragstart 를 듣고 붙인다.
+      board.startDrag(card.id);
     },
-    [board, draggable, card.id, card.plannedDate, card.projectId],
+    [board, draggable, card.id],
   );
 
   const onDragEnd = useCallback(() => {
@@ -439,6 +439,7 @@ export function PlanCardItem({ card, showCompany = false, showProject = true }: 
         */}
         <ContextMenu.Trigger
           ref={surfaceRef}
+          data-plan-id={card.id}
           className={cn("relative isolate", isDragging && "opacity-40")}
           style={surfaceStyle}
           draggable={draggable || undefined}
@@ -454,6 +455,13 @@ export function PlanCardItem({ card, showCompany = false, showProject = true }: 
             href={`/plans/${card.id}`}
             prefetch={false}
             draggable={false}
+            onClick={(e) => {
+              // 데스크톱: ⌘/Ctrl/Shift + 카드 클릭 = 여러 장 선택 토글(상세로 가지 않는다).
+              if (actionable && board?.canDrag && (e.metaKey || e.ctrlKey || e.shiftKey)) {
+                e.preventDefault();
+                board.toggleSelect(card.id);
+              }
+            }}
             className={cn(
               "glass-card block apple-press",
               paid ? "px-4 py-2.5" : "p-4",
