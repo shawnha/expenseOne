@@ -63,3 +63,12 @@ test("ADMIN 승인 대기는 두 번째 항목", () => {
   assert.equal(second.label, "승인 대기");
   assert.equal(second.kind === "link" && second.href, "/admin/pending");
 });
+
+test("계산서 대조: 관리자는 늘, MEMBER 는 초대받았을 때만", () => {
+  const has = (items: ReturnType<typeof buildTabMenuItems>) => items.some((i) => i.kind === "link" && i.href === "/invoice-check");
+  assert.ok(has(buildTabMenuItems(true)));
+  assert.ok(!has(buildTabMenuItems(false)));
+  assert.ok(has(buildTabMenuItems(false, { invoiceCheck: true })));
+  assert.equal(isMenuPath("/invoice-check", false), false);
+  assert.equal(isMenuPath("/invoice-check", false, { invoiceCheck: true }), true);
+});

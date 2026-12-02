@@ -4,17 +4,11 @@ import { errorResponse, handleError, requireAdmin } from "@/lib/api-utils";
 
 // ---------------------------------------------------------------------------
 // /api/admin/invoice-check — 입금요청 ↔ 매입 세금계산서 대조 (관리자 전용)
-// GET  ?month=YYYY-MM&company=<slug>  → 그 달 승인 입금요청마다 짝 계산서·상태
+// 읽기는 GET /api/invoice-check(초대받은 사람도). 여기는 고치기만.
 // POST { action: "link", expenseId, invoiceIds, note? } | { action: "notNeeded", expenseId, note? } | { action: "clear", expenseId }
 // ---------------------------------------------------------------------------
 
 export const dynamic = "force-dynamic";
-
-const monthSchema = z.string().regex(/^20\d{2}-(0[1-9]|1[0-2])$/);
-const querySchema = z.object({
-  month: monthSchema,
-  company: z.string().regex(/^[a-z0-9-]{1,40}$/).optional(),
-});
 
 const noteSchema = z.string().trim().max(300).nullish().transform((v) => v || null);
 const bodySchema = z.discriminatedUnion("action", [
@@ -23,17 +17,10 @@ const bodySchema = z.discriminatedUnion("action", [
   z.object({ action: z.literal("clear"), expenseId: z.uuid() }),
 ]);
 
+// 배포 직후 옛 화면(옛 번들)이 아직 부르는 읽기 — 새 경로로 넘긴다. 2026-12 말 지워도 된다.
 export async function GET(request: NextRequest) {
-  try {
-    await requireAdmin();
-    const parsed = querySchema.safeParse(Object.fromEntries(request.nextUrl.searchParams));
-    if (!parsed.success) return errorResponse("VALIDATION_ERROR", "달을 확인해주세요.");
-    const { getInvoiceCheck } = await import("@/services/invoice-check.service");
-    const data = await getInvoiceCheck({ month: parsed.data.month, companySlug: parsed.data.company });
-    return NextResponse.json({ data }, { headers: { "Cache-Control": "private, no-store" } });
-  } catch (err) {
-    return handleError(err);
-  }
+  const { GET: read } = await import("@/app/api/invoice-check/route");
+  return read(request);
 }
 
 export async function POST(request: NextRequest) {

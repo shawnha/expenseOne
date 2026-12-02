@@ -13,6 +13,7 @@ import { StuckLoaderNotice } from "@/components/layout/stuck-loader-notice";
 import { BuildUpdateToast } from "@/components/layout/build-update-toast";
 import { CompanySelectModal } from "@/components/layout/company-select-modal";
 import { ParallaxOrbs } from "@/components/layout/parallax-orbs";
+import { hasInvoiceCheckInvite } from "@/services/invoice-check.service";
 import type { User } from "@/types";
 
 export default async function DashboardLayout({
@@ -108,7 +109,7 @@ export default async function DashboardLayout({
     return Promise.race([guarded, timeout]);
   };
 
-  const [cachedUser, notifResult] = await Promise.all([
+  const [cachedUser, notifResult, invited] = await Promise.all([
     layoutTimer(getCachedCurrentUser(), null, "profile"),
     layoutTimer(
       supabase
@@ -120,9 +121,13 @@ export default async function DashboardLayout({
       { count: 0 } as { count: number | null },
       "unread-count",
     ),
+    // 계산서 대조 초대 — 관리자는 원래 메뉴에 있어 아래에서 무시한다. 멈추거나 실패하면 메뉴만 빠진다.
+    layoutTimer(hasInvoiceCheckInvite(authUser.id), false, "invoice-check-invite"),
   ]);
 
   const { count: unreadCount } = notifResult;
+
+  const invoiceCheck = cachedUser != null && cachedUser.role !== "ADMIN" && invited;
 
   // Redirect to onboarding if profile is incomplete
   if (cachedUser && !cachedUser.onboardingCompleted) {
@@ -174,7 +179,7 @@ export default async function DashboardLayout({
       {showCompanyModal && <CompanySelectModal />}
       <div className="flex h-dvh overflow-hidden">
         {/* Desktop Sidebar */}
-        <Sidebar user={user} />
+        <Sidebar user={user} invoiceCheck={invoiceCheck} />
 
         {/* Main area */}
         <div className="flex flex-1 flex-col overflow-hidden">
@@ -193,6 +198,7 @@ export default async function DashboardLayout({
         userId={user.id}
         isAdmin={user.role === "ADMIN"}
         unreadCount={unreadCount ?? 0}
+        invoiceCheck={invoiceCheck}
       />
     </>
   );

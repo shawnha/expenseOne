@@ -5,12 +5,14 @@
 // 자동 짝은 볼 때마다 다시 맞추고(lib/invoice-check/match.ts), 관리자가 정한 것만 0041 표에 저장한다.
 //
 // ⚠️ ERP 를 못 읽으면 에러를 그대로 올린다. 빈 목록으로 넘기면 전부 「아직 없음」으로 보여 틀린 결론이 된다.
-// ⚠️ 권한: 매입 계산서는 4개 법인 모두 관리자 전원에게 보인다(라우트·페이지에서 ADMIN 확인).
+// ⚠️ 권한: 관리자는 4개 법인 모두, 초대받은 사람(0042)은 고른 법인만 읽는다 — getInvoiceCheckAccess 가 정하고
+//    라우트·페이지가 그 범위만 넘긴다. 연결·계산서 없음·되돌리기·계산서 고르기는 관리자만.
 // ---------------------------------------------------------------------------
 
-import { sql } from "drizzle-orm";
+import { and, eq, inArray, sql } from "drizzle-orm";
 import { db } from "@/lib/db";
-import { expenseInvoiceChecks, expenseInvoiceLinks } from "@/lib/db/schema-invoice-check";
+import { companies } from "@/lib/db/schema";
+import { expenseInvoiceChecks, expenseInvoiceLinks, invoiceCheckViewers } from "@/lib/db/schema-invoice-check";
 import {
   WINDOW_AFTER_DAYS,
   WINDOW_BEFORE_DAYS,
@@ -49,6 +51,8 @@ export interface InvoiceCheckRow {
   companySlug: string;
   companyName: string;
   submitterName: string | null;
+  /** 비용계획에서 만든 입금요청 */
+  fromPlan: boolean;
   status: CheckStatus;
   invoices: InvoiceRef[];
   sharedWith: { id: string; title: string; amount: number }[];
@@ -83,23 +87,25 @@ const digits = (v: string | null | undefined) => (v ?? "").replace(/\D/g, "");
 
 type ExpenseRow = {
   id: string; title: string; amount: number; date: string; account_holder: string | null; account_number: string | null;
-  slug: string; company_name: string; submitter_name: string | null; settlement_biz_no: string | null;
+  slug: string; company_name: string; submitter_name: string | null; settlement_biz_no: string | null; from_plan: boolean;
 };
 
 /** 대조 대상: 승인된 원화 입금요청, 원천징수 아님. */
-async function loadExpenses(from: string, to: string, companySlug?: string): Promise<ExpenseRow[]> {
+async function loadExpenses(from: string, to: string, companySlugs: string[]): Promise<ExpenseRow[]> {
+  if (companySlugs.length === 0) return [];
   const rows = await db.execute<ExpenseRow>(sql`
     SELECT e.id, e.title, e.amount, e.transaction_date::text AS date, e.account_holder, e.account_number,
            c.slug, c.name AS company_name, u.name AS submitter_name,
            (SELECT b.biz_no FROM expenseone.brand_settlement_subjects b
-             WHERE b.source_type = 'REQUEST' AND b.source_id = e.id AND b.biz_no IS NOT NULL LIMIT 1) AS settlement_biz_no
+             WHERE b.source_type = 'REQUEST' AND b.source_id = e.id AND b.biz_no IS NOT NULL LIMIT 1) AS settlement_biz_no,
+           EXISTS (SELECT 1 FROM expenseone.plan_expense_links p WHERE p.expense_id = e.id) AS from_plan
       FROM expenseone.expenses e
       JOIN expenseone.companies c ON c.id = e.company_id
       LEFT JOIN expenseone.users u ON u.id = e.submitted_by_id
      WHERE e.type = 'DEPOSIT_REQUEST' AND e.status = 'APPROVED'
        AND e.currency = 'KRW' AND NOT e.has_freelancer_withholding
        AND e.transaction_date BETWEEN ${from}::date AND ${to}::date
-       ${companySlug ? sql`AND c.slug = ${companySlug}` : sql``}`);
+       AND c.slug IN (${sql.join(companySlugs.map((x) => sql`${x}`), sql`, `)})`);
   return [...rows].map((r) => ({ ...r, amount: num(r.amount) }));
 }
 
@@ -192,14 +198,28 @@ async function loadFreshness(entityCodes: string[]) {
   return new Map([...rows].map((r) => [r.entity_code, r.loaded_at ? new Date(r.loaded_at).toISOString() : null] as const).filter((x): x is [string, string] => !!x[1]));
 }
 
-export async function getInvoiceCheck(params: { month: string; companySlug?: string }): Promise<InvoiceCheckView> {
-  const { month, companySlug } = params;
+/** 볼 수 있는 법인 slug(ERP 대조가 되는 법인만). 관리자는 전부, 그 밖은 초대받은 활성 법인. 없으면 빈 배열. */
+export async function getInvoiceCheckAccess(user: { id: string; role: string }): Promise<{ isAdmin: boolean; companySlugs: string[] }> {
+  if (user.role === "ADMIN") return { isAdmin: true, companySlugs: Object.keys(COMPANY_ENTITY) };
+  const rows = await db.execute<{ slug: string }>(sql`
+    SELECT c.slug
+      FROM expenseone.invoice_check_viewers v
+      JOIN expenseone.companies c ON c.id = v.company_id AND c.is_active = true
+      JOIN expenseone.users u ON u.id = v.user_id AND u.is_active = true
+     WHERE v.user_id = ${user.id}::uuid
+     ORDER BY c.sort_order, c.name`);
+  return { isAdmin: false, companySlugs: [...rows].map((r) => r.slug).filter((s) => COMPANY_ENTITY[s]) };
+}
+
+/** companySlugs: 호출하는 쪽이 권한으로 이미 줄인 법인 목록. */
+export async function getInvoiceCheck(params: { month: string; companySlugs: string[] }): Promise<InvoiceCheckView> {
+  const { month } = params;
   const r = monthRange(month);
-  const slugs = companySlug ? [companySlug] : Object.keys(COMPANY_ENTITY);
+  const slugs = params.companySlugs.filter((s) => COMPANY_ENTITY[s]);
   const entityCodes = [...new Set(slugs.map((s) => COMPANY_ENTITY[s]).filter(Boolean))];
 
   const [expenseRows, invoices, learned, freshness] = await Promise.all([
-    loadExpenses(r.wideStart, r.wideEnd, companySlug),
+    loadExpenses(r.wideStart, r.wideEnd, slugs),
     loadInvoices(entityCodes, r.wideStart, r.wideEnd),
     loadLearnedBizNos(),
     loadFreshness(entityCodes),
@@ -237,6 +257,7 @@ export async function getInvoiceCheck(params: { month: string; companySlug?: str
         companySlug: e.slug,
         companyName: e.company_name,
         submitterName: e.submitter_name,
+        fromPlan: !!e.from_plan,
         status: res.status,
         invoices: res.invoiceIds.map((id) => invoiceById.get(id)).filter((x): x is InvoiceRef => !!x),
         sharedWith: res.sharedWith.map((id) => byId.get(id)).filter((x): x is ExpenseRow => !!x)
@@ -360,4 +381,226 @@ export async function searchCandidates(expenseId: string, q: string): Promise<In
      ORDER BY abs(i.issue_date - ${e.transaction_date}::date), i.id
      LIMIT 50`);
   return [...rows].map((r) => ({ ...toInvoice(r), linkedTo: r.linked_to ?? [] }));
+}
+
+// --- 계산서 한 장 보기 --------------------------------------------------------------------
+
+export interface InvoiceParty {
+  companyName: string | null;
+  bizNo: string | null;
+  ceoName: string | null;
+  businessType: string | null;
+  businessItem: string | null;
+}
+
+export interface InvoiceDetailItem {
+  date: string | null;
+  name: string | null;
+  spec: string | null;
+  quantity: string | null;
+  unitPrice: number | null;
+  supply: number | null;
+  vat: number | null;
+  note: string | null;
+}
+
+export interface InvoiceDetail {
+  id: number;
+  approvalNo: string | null;
+  /** 작성일자 */
+  writeDate: string;
+  /** 발급일(홈택스 전송일) — 없으면 null */
+  issuedOn: string | null;
+  kind: string | null;
+  receiptOrCharge: string | null;
+  modificationReason: string | null;
+  supplier: InvoiceParty;
+  buyer: InvoiceParty;
+  items: InvoiceDetailItem[];
+  /** 품목이 없을 때 대신 보여 줄 한 줄 요약 */
+  itemSummary: string | null;
+  supply: number;
+  vat: number;
+  total: number;
+  note: string | null;
+  status: string;
+}
+
+const str = (v: unknown) => (typeof v === "string" && v.trim() ? v.trim() : typeof v === "number" ? String(v) : null);
+const numOrNull = (v: unknown) => {
+  const n = Number(v);
+  return v == null || v === "" || !Number.isFinite(n) ? null : Math.round(n);
+};
+const ymd = (v: unknown) => {
+  const s = str(v);
+  if (!s) return null;
+  const d = s.replace(/\D/g, "");
+  return d.length === 8 ? `${d.slice(0, 4)}-${d.slice(4, 6)}-${d.slice(6)}` : null;
+};
+
+/**
+ * 계산서 한 장을 세금계산서 모양으로. raw_data 는 통째로 내보내지 않고 칸을 골라 담는다
+ * (matchedTransactions·mappedAmount 같은 ERP 내부 값이 섞여 있다).
+ * 권한: 이 비용의 법인이 allowedSlugs 안이고, 계산서가 그 법인의 매입 계산서일 때만.
+ * 클로브 형태는 세 가지다 — mcp(공급자·품목까지), 옛 평면(설명 한 줄), raw_data 없음(칸 값만).
+ */
+export async function getInvoiceDetail(expenseId: string, invoiceId: number, allowedSlugs: string[]): Promise<InvoiceDetail> {
+  const er = await db.execute<{ slug: string; company_name: string }>(sql`
+    SELECT c.slug, c.name AS company_name
+      FROM expenseone.expenses e JOIN expenseone.companies c ON c.id = e.company_id
+     WHERE e.id = ${expenseId}::uuid AND e.type = 'DEPOSIT_REQUEST' AND e.status = 'APPROVED'`);
+  const e = [...er][0];
+  if (!e || !allowedSlugs.includes(e.slug) || !COMPANY_ENTITY[e.slug]) {
+    throw new AppError("FORBIDDEN", "이 계산서를 볼 권한이 없습니다.");
+  }
+  const rows = await db.execute<{
+    id: string; entity_code: string; issue_date: string; counterparty: string | null; biz_no: string | null;
+    document_no: string | null; description: string | null; note: string | null; status: string;
+    amount: string; vat: string; total: string; raw: Record<string, unknown> | null;
+  }>(sql`
+    SELECT i.id::text AS id, i.entity_code, i.issue_date::text AS issue_date, i.counterparty, i.counterparty_biz_no AS biz_no,
+           i.document_no, i.description, i.note, i.status, i.amount::text AS amount, i.vat::text AS vat, i.total::text AS total,
+           i.raw_data AS raw
+      FROM hanahone_erp.invoices i
+     WHERE i.id = ${invoiceId}::bigint AND i.direction = 'purchase' AND i.source_kind = 'tax_invoice'`);
+  const i = [...rows][0];
+  if (!i) throw new AppError("NOT_FOUND", "계산서를 찾을 수 없습니다. ERP에서 지워졌을 수 있어요.");
+  if (i.entity_code !== COMPANY_ENTITY[e.slug]) throw new AppError("FORBIDDEN", "이 계산서를 볼 권한이 없습니다.");
+
+  const mcp = (i.raw && typeof i.raw.mcp === "object" && i.raw.mcp) ? (i.raw.mcp as Record<string, unknown>) : null;
+  const flat = i.raw && !mcp ? i.raw : null;
+  const items: InvoiceDetailItem[] = Array.isArray(mcp?.items)
+    ? (mcp!.items as Record<string, unknown>[]).map((it) => ({
+        date: ymd(it.date),
+        name: str(it.name),
+        spec: str(it.standards),
+        quantity: str(it.quantity),
+        unitPrice: numOrNull(it.unitPrice),
+        supply: numOrNull(it.supplyValue),
+        vat: numOrNull(it.taxAmount),
+        note: str(it.note),
+      }))
+    : [];
+  return {
+    id: Number(i.id),
+    approvalNo: i.document_no ?? str(mcp?.id),
+    writeDate: i.issue_date,
+    issuedOn: ymd(mcp?.issueDate) ?? ymd(flat?.issue_date_raw),
+    kind: str(mcp?.invoiceKind) ?? str(flat?.tax_type),
+    receiptOrCharge: str(mcp?.receiptOrCharge),
+    modificationReason: str(mcp?.modificationReason) ?? str(flat?.amend),
+    supplier: {
+      companyName: str(mcp?.supplierCompanyName) ?? i.counterparty,
+      bizNo: digits(str(mcp?.supplierRegNumber) ?? i.biz_no) || null,
+      ceoName: str(mcp?.supplierName),
+      businessType: str(mcp?.supplierBusinessTypes),
+      businessItem: str(mcp?.supplierBusinessItems),
+    },
+    buyer: {
+      companyName: str(mcp?.contractorCompanyName) ?? e.company_name,
+      bizNo: digits(str(mcp?.contractorRegNumber) ?? str(flat?.entity_biz_no)) || null,
+      ceoName: str(mcp?.contractorName),
+      businessType: str(mcp?.contractorBusinessTypes),
+      businessItem: str(mcp?.contractorBusinessItems),
+    },
+    items,
+    itemSummary: str(mcp?.itemSummary) ?? str(mcp?.repItems) ?? i.description,
+    supply: num(i.amount),
+    vat: num(i.vat),
+    total: num(i.total),
+    note: str(mcp?.note) ?? str(mcp?.memo),
+    status: i.status,
+  };
+}
+
+// --- 열람 초대 (관리자) ---------------------------------------------------------------------
+
+export interface InvoiceCheckViewer {
+  userId: string;
+  name: string;
+  email: string;
+  isActive: boolean;
+  companies: { id: string; slug: string; name: string }[];
+}
+
+/** 초대할 수 있는 법인(ERP 대조가 되는 활성 법인). */
+export async function getInviteCompanies() {
+  const rows = await db.select({ id: companies.id, slug: companies.slug, name: companies.name })
+    .from(companies)
+    .where(and(eq(companies.isActive, true), inArray(companies.slug, Object.keys(COMPANY_ENTITY))))
+    .orderBy(companies.sortOrder, companies.name);
+  return rows;
+}
+
+export async function listInvoiceCheckViewers(): Promise<InvoiceCheckViewer[]> {
+  const rows = await db.execute<{ user_id: string; name: string; email: string; is_active: boolean; company_id: string; slug: string; company_name: string }>(sql`
+    SELECT v.user_id, u.name, u.email, u.is_active, c.id AS company_id, c.slug, c.name AS company_name
+      FROM expenseone.invoice_check_viewers v
+      JOIN expenseone.users u ON u.id = v.user_id
+      JOIN expenseone.companies c ON c.id = v.company_id
+     ORDER BY u.name, c.sort_order, c.name`);
+  const out = new Map<string, InvoiceCheckViewer>();
+  for (const r of rows) {
+    const v = out.get(r.user_id) ?? { userId: r.user_id, name: r.name, email: r.email, isActive: r.is_active, companies: [] };
+    v.companies.push({ id: r.company_id, slug: r.slug, name: r.company_name });
+    out.set(r.user_id, v);
+  }
+  return [...out.values()];
+}
+
+/** 초대할 사람 찾기: 활성 사용자 중 관리자가 아닌 사람(관리자는 이미 다 본다). */
+export async function searchInviteUsers(q: string) {
+  const term = q.trim();
+  if (term.length < 1) return [];
+  const like = `%${term.replace(/[%_\\]/g, (c) => `\\${c}`)}%`;
+  const rows = await db.execute<{ id: string; name: string; email: string; department: string | null }>(sql`
+    SELECT u.id, u.name, u.email, u.department
+      FROM expenseone.users u
+     WHERE u.is_active = true AND u.role <> 'ADMIN'
+       AND (u.name ILIKE ${like} OR u.email ILIKE ${like})
+     ORDER BY u.name
+     LIMIT 20`);
+  return [...rows];
+}
+
+/** 이 사람이 볼 법인을 통째로 바꾼다. 빈 배열 = 초대 취소. */
+export async function setInvoiceCheckViewer(userId: string, companyIds: string[], grantedById: string) {
+  const ids = [...new Set(companyIds)];
+  await db.transaction(async (tx) => {
+    const target = await tx.execute<{ role: string; is_active: boolean }>(sql`
+      SELECT role, is_active FROM expenseone.users WHERE id = ${userId}::uuid`);
+    const u = [...target][0];
+    if (!u) throw new AppError("NOT_FOUND", "사용자를 찾을 수 없습니다.");
+    if (ids.length > 0) {
+      if (!u.is_active) throw new AppError("VALIDATION_ERROR", "비활성 사용자는 초대할 수 없습니다.");
+      const valid = await tx.select({ id: companies.id }).from(companies)
+        .where(and(inArray(companies.id, ids), eq(companies.isActive, true), inArray(companies.slug, Object.keys(COMPANY_ENTITY))));
+      if (valid.length !== ids.length) throw new AppError("VALIDATION_ERROR", "볼 법인을 다시 골라 주세요.");
+    }
+    const granted = await tx.select({ id: invoiceCheckViewers.companyId }).from(invoiceCheckViewers)
+      .where(eq(invoiceCheckViewers.userId, userId));
+    const next = new Set(ids);
+    const revoked = granted.map((g) => g.id).filter((id) => !next.has(id));
+    if (revoked.length > 0) {
+      await tx.delete(invoiceCheckViewers)
+        .where(and(eq(invoiceCheckViewers.userId, userId), inArray(invoiceCheckViewers.companyId, revoked)));
+    }
+    if (ids.length > 0) {
+      await tx.insert(invoiceCheckViewers)
+        .values(ids.map((companyId) => ({ userId, companyId, grantedById })))
+        .onConflictDoNothing();
+    }
+  });
+}
+
+/** 메뉴에 「계산서 대조」를 보일지 — 관리자가 아닌 사람 중 초대받은 사람. */
+export async function hasInvoiceCheckInvite(userId: string): Promise<boolean> {
+  const rows = await db.execute<{ ok: boolean }>(sql`
+    SELECT EXISTS (
+      SELECT 1 FROM expenseone.invoice_check_viewers v
+        JOIN expenseone.companies c ON c.id = v.company_id AND c.is_active = true
+       WHERE v.user_id = ${userId}::uuid
+         AND c.slug IN (${sql.join(Object.keys(COMPANY_ENTITY).map((s) => sql`${s}`), sql`, `)})
+    ) AS ok`);
+  return !![...rows][0]?.ok;
 }
