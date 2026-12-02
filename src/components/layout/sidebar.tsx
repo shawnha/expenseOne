@@ -68,7 +68,7 @@ const adminNavGroups: NavItem[][] = [
     { label: "사업소득", href: "/admin/freelancers", icon: <UserCheck className="size-[18px] [stroke-width:1.8]" /> },
     { label: "마트/약국", href: "/admin/mart-pharmacy", icon: <ShoppingBag className="size-[18px] [stroke-width:1.8]" /> },
     { label: "사입 계산서", href: "/admin/purchase-invoice", icon: <FileText className="size-[18px] [stroke-width:1.8]" /> },
-    { label: "계산서 대조", href: "/admin/invoice-check", icon: <FileCheck2 className="size-[18px] [stroke-width:1.8]" /> },
+    { label: "계산서 대조", href: "/invoice-check", icon: <FileCheck2 className="size-[18px] [stroke-width:1.8]" /> },
   ],
   [
     { label: "사용자 관리", href: "/admin/users", icon: <Users className="size-[18px] [stroke-width:1.8]" /> },
@@ -85,7 +85,11 @@ const bottomNavItems: NavItem[] = [
 
 interface SidebarProps {
   user: User;
+  /** 계산서 대조에 초대받은 사람(관리자 아님) — 위쪽 메뉴에 「계산서 대조」를 더한다. */
+  invoiceCheck?: boolean;
 }
+
+const invoiceCheckNavItem: NavItem = adminNavGroups.flat().find((i) => i.href === "/invoice-check")!;
 
 /* ---- Icon-only NavLink (used in desktop icon rail) ---- */
 function RailNavLink({
@@ -191,7 +195,7 @@ function RailNavLink({
 }
 
 /* ---- Desktop icon rail content (56px, icons only with tooltips) ---- */
-function RailContent({ user }: { user: User }) {
+function RailContent({ user, invoiceCheck = false }: { user: User; invoiceCheck?: boolean }) {
   const pathname = usePathname();
   const isAdmin = user.role === "ADMIN";
   const badges = useNavBadges();
@@ -220,6 +224,9 @@ function RailContent({ user }: { user: User }) {
           // 게이트는 렌더를 막을 뿐 계획 코드를 끌어오지 않는다 — 사이드바는 모든 화면에 있다.
           return item.gated ? <PlansNavGate key={item.href}>{link}</PlansNavGate> : link;
         })}
+        {!isAdmin && invoiceCheck && (
+          <RailNavLink item={invoiceCheckNavItem} isActive={isActive(invoiceCheckNavItem.href)} />
+        )}
 
         {isAdmin && (
           <div className="mt-4 flex flex-col items-center gap-1.5 w-full">
@@ -246,10 +253,10 @@ function RailContent({ user }: { user: User }) {
   );
 }
 
-export function Sidebar({ user }: SidebarProps) {
+export function Sidebar({ user, invoiceCheck }: SidebarProps) {
   return (
     <aside className="hidden h-screen w-14 shrink-0 overflow-visible glass-sidebar lg:block">
-      <RailContent user={user} />
+      <RailContent user={user} invoiceCheck={invoiceCheck} />
     </aside>
   );
 }

@@ -17,6 +17,8 @@ interface BottomTabBarProps {
   userId: string;
   isAdmin: boolean;
   unreadCount: number;
+  /** 계산서 대조에 초대받은 사람(관리자 아님) — 메뉴에 「계산서 대조」를 더한다. */
+  invoiceCheck?: boolean;
 }
 
 interface TabItem {
@@ -55,7 +57,7 @@ function isActivePath(pathname: string, href: string, allHrefs: string[]): boole
 // BottomTabBar — iOS 26 Liquid Glass with Lens Effect
 // ---------------------------------------------------------------------------
 
-export function BottomTabBar({ userId, isAdmin, unreadCount }: BottomTabBarProps) {
+export function BottomTabBar({ userId, isAdmin, unreadCount, invoiceCheck = false }: BottomTabBarProps) {
   const pathname = usePathname();
   const router = useRouter();
   const { realtimeUnreadDelta, resetDelta, readAllTriggered } = useRealtimeNotifications(userId);
@@ -72,7 +74,7 @@ export function BottomTabBar({ userId, isAdmin, unreadCount }: BottomTabBarProps
   const allHrefs = tabs.map((t) => t.href);
   const isSubmitTab = (href: string) => href === "/expenses/new";
   // 지금 경로가 메뉴 안 항목이면 「메뉴」 칸이 활성, 다른 칸은 꺼진다(예: /expenses/recurring 에서 「비용」이 같이 켜지지 않게).
-  const menuActive = isMenuPath(pathname, isAdmin);
+  const menuActive = isMenuPath(pathname, isAdmin, { invoiceCheck });
 
   return (
     <>
@@ -81,6 +83,7 @@ export function BottomTabBar({ userId, isAdmin, unreadCount }: BottomTabBarProps
           open={menuOpen}
           onOpenChange={setMenuOpen}
           isAdmin={isAdmin}
+          invoiceCheck={invoiceCheck}
           pathname={pathname}
           badges={navBadges}
           onNavigate={(href) => router.push(href)}

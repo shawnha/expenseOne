@@ -53,14 +53,25 @@ export type TabMenuItem = TabMenuLink | TabMenuTour;
 export const OPEN_TOUR_EVENT = "expenseone:open-tour";
 export const OPEN_MENU_TOUR_EVENT = "expenseone:open-menu-tour";
 
-function linksFor(isAdmin: boolean): TabMenuLink[] {
+/** 관리자가 아니어도 메뉴에 더할 것 — 계산서 대조에 초대받은 사람(0042). */
+export interface TabMenuExtras {
+  invoiceCheck?: boolean;
+}
+
+const INVOICE_CHECK_LINK: TabMenuLink = { kind: "link", label: "계산서 대조", href: "/invoice-check", icon: "file-check" };
+
+function linksFor(isAdmin: boolean, extras: TabMenuExtras = {}): TabMenuLink[] {
   const common: TabMenuLink[] = [
     { kind: "link", label: "반복 지급", href: "/expenses/recurring", icon: "repeat" },
     { kind: "link", label: "비용계획", href: "/plans", icon: "plans", gated: true, badgeKey: "plans" },
     { kind: "link", label: "세금계산서", href: "/tax-invoices", icon: "receipt-text", badgeKey: "taxInvoices" },
   ];
   if (!isAdmin) {
-    return [{ kind: "link", label: "설정", href: "/settings", icon: "settings" }, ...common];
+    return [
+      { kind: "link", label: "설정", href: "/settings", icon: "settings" },
+      ...common,
+      ...(extras.invoiceCheck ? [INVOICE_CHECK_LINK] : []),
+    ];
   }
   const g = (group: TabMenuGroup, l: TabMenuLink): TabMenuLink => ({ ...l, group });
   const byLabel = (label: string) => common.find((l) => l.label === label)!;
@@ -75,7 +86,7 @@ function linksFor(isAdmin: boolean): TabMenuLink[] {
     g("settle", { kind: "link", label: "사업소득", href: "/admin/freelancers", icon: "user-check" }),
     g("settle", { kind: "link", label: "마트/약국", href: "/admin/mart-pharmacy", icon: "shopping-bag" }),
     g("settle", { kind: "link", label: "사입 계산서", href: "/admin/purchase-invoice", icon: "file-text" }),
-    g("settle", { kind: "link", label: "계산서 대조", href: "/admin/invoice-check", icon: "file-check" }),
+    g("settle", INVOICE_CHECK_LINK),
     g("admin", { kind: "link", label: "사용자 관리", href: "/admin/users", icon: "users" }),
     g("admin", { kind: "link", label: "부서 관리", href: "/admin/departments", icon: "building" }),
     g("admin", { kind: "link", label: "고위드 카드", href: "/admin/gowid", icon: "credit-card" }),
@@ -84,9 +95,9 @@ function linksFor(isAdmin: boolean): TabMenuLink[] {
 }
 
 /** 첫 항목 = 탭이 예전에 바로 가던 곳(ADMIN 관리 대시보드 / MEMBER 설정). href 중복 없음. 마지막 = 사용 안내. */
-export function buildTabMenuItems(isAdmin: boolean): TabMenuItem[] {
+export function buildTabMenuItems(isAdmin: boolean, extras: TabMenuExtras = {}): TabMenuItem[] {
   const seen = new Set<string>();
-  const links = linksFor(isAdmin).filter((l) => {
+  const links = linksFor(isAdmin, extras).filter((l) => {
     if (seen.has(l.href)) return false;
     seen.add(l.href);
     return true;
@@ -95,8 +106,8 @@ export function buildTabMenuItems(isAdmin: boolean): TabMenuItem[] {
 }
 
 /** 현재 경로가 메뉴 안 항목 중 하나인가 — 메뉴 탭을 활성으로 칠할지 정한다. */
-export function isMenuPath(pathname: string, isAdmin: boolean): boolean {
-  return buildTabMenuItems(isAdmin).some(
+export function isMenuPath(pathname: string, isAdmin: boolean, extras: TabMenuExtras = {}): boolean {
+  return buildTabMenuItems(isAdmin, extras).some(
     (i) => i.kind === "link" && (pathname === i.href || pathname.startsWith(i.href + "/")),
   );
 }

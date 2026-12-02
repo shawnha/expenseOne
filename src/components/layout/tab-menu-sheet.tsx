@@ -49,6 +49,7 @@ export default function TabMenuSheet({
   open,
   onOpenChange,
   isAdmin,
+  invoiceCheck = false,
   pathname,
   badges,
   onNavigate,
@@ -56,11 +57,13 @@ export default function TabMenuSheet({
   open: boolean;
   onOpenChange: (open: boolean) => void;
   isAdmin: boolean;
+  /** 계산서 대조에 초대받은 사람 */
+  invoiceCheck?: boolean;
   pathname: string;
   badges: NavBadges;
   onNavigate: (href: string) => void;
 }) {
-  const items = buildTabMenuItems(isAdmin);
+  const items = buildTabMenuItems(isAdmin, { invoiceCheck });
   const links = items.filter((item) => item.kind !== "tour");
   const tour = items.find((item) => item.kind === "tour");
   // 관리자는 메뉴가 14개라 한 줄 목록이면 화면을 넘친다 — 3열 타일로 한 화면에 다 보이게.

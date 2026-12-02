@@ -30,3 +30,15 @@ export const expenseInvoiceLinks = schema.table(
   },
   (t) => [primaryKey({ columns: [t.expenseId, t.invoiceId] }), index("idx_expense_invoice_links_invoice").on(t.invoiceId)],
 );
+
+/** 계산서 대조 열람 초대(0042). 고른 법인만 읽기. users FK 없음. */
+export const invoiceCheckViewers = schema.table(
+  "invoice_check_viewers",
+  {
+    userId: uuid("user_id").notNull(),
+    companyId: uuid("company_id").notNull(),
+    grantedById: uuid("granted_by_id").notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [primaryKey({ columns: [t.userId, t.companyId] })],
+);

@@ -13,6 +13,7 @@ import { StuckLoaderNotice } from "@/components/layout/stuck-loader-notice";
 import { BuildUpdateToast } from "@/components/layout/build-update-toast";
 import { CompanySelectModal } from "@/components/layout/company-select-modal";
 import { ParallaxOrbs } from "@/components/layout/parallax-orbs";
+import { hasInvoiceCheckInvite } from "@/services/invoice-check.service";
 import type { User } from "@/types";
 
 export default async function DashboardLayout({
@@ -124,6 +125,12 @@ export default async function DashboardLayout({
 
   const { count: unreadCount } = notifResult;
 
+  // 계산서 대조 초대(관리자는 원래 메뉴에 있다). 조회가 멈추거나 실패하면 메뉴만 빠진다.
+  const invoiceCheck =
+    cachedUser != null && cachedUser.role !== "ADMIN"
+      ? await layoutTimer(hasInvoiceCheckInvite(cachedUser.id), false, "invoice-check-invite")
+      : false;
+
   // Redirect to onboarding if profile is incomplete
   if (cachedUser && !cachedUser.onboardingCompleted) {
     redirect("/onboarding");
@@ -174,7 +181,7 @@ export default async function DashboardLayout({
       {showCompanyModal && <CompanySelectModal />}
       <div className="flex h-dvh overflow-hidden">
         {/* Desktop Sidebar */}
-        <Sidebar user={user} />
+        <Sidebar user={user} invoiceCheck={invoiceCheck} />
 
         {/* Main area */}
         <div className="flex flex-1 flex-col overflow-hidden">
@@ -193,6 +200,7 @@ export default async function DashboardLayout({
         userId={user.id}
         isAdmin={user.role === "ADMIN"}
         unreadCount={unreadCount ?? 0}
+        invoiceCheck={invoiceCheck}
       />
     </>
   );

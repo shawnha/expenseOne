@@ -1,6 +1,6 @@
 // ExpenseOne Service Worker — NetworkFirst HTML + CacheFirst static + Web Push
-// mwliya1c is replaced at build time by next.config.ts
-const CACHE_NAME = "expenseone-mwliya1c";
+// mx5k3k7n is replaced at build time by next.config.ts
+const CACHE_NAME = "expenseone-mx5k3k7n";
 
 const APP_SHELL = ["/offline.html", "/splash-shell.html"];
 
