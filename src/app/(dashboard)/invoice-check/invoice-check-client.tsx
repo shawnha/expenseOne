@@ -322,7 +322,7 @@ export function InvoiceCheckClient({ month, company, isAdmin, companies }: {
               return (
                 <button key={t.slug || "all"} type="button" role="tab" aria-selected={active} onClick={() => pickTab(t.slug)}
                   className={`inline-flex h-8 shrink-0 items-center gap-1 rounded-full px-3 text-[13px] font-medium transition-colors ${
-                    active ? "bg-[var(--bg-content,#fff)] text-[var(--apple-label)] shadow-sm" : "text-[var(--apple-secondary-label)]"}`}>
+                    active ? "bg-[var(--apple-tertiary-system-background)] text-[var(--apple-label)] shadow-sm" : "text-[var(--apple-secondary-label)]"}`}>
                   {t.label}
                   {view && t.n > 0 && <span className="tabular-nums text-[var(--apple-red)]">{t.n}</span>}
                 </button>
