@@ -10,7 +10,7 @@ import type { CheckStatus } from "@/lib/invoice-check/match";
 import { InvoicePickerSheet } from "./invoice-picker-sheet";
 import { InvoiceSheet } from "./invoice-sheet";
 import { ViewersSheet } from "./viewers-sheet";
-import { fmtMd, paidFor, pillGhost, pillPrimary, shortNo, signedWon, STATUS_STYLE, won } from "./invoice-parts";
+import { fmtMd, paidFor, pillGhost, pillPrimary, signedWon, STATUS_STYLE, won } from "./invoice-parts";
 
 function shiftMonth(month: string, delta: number) {
   const [y, m] = month.split("-").map(Number);
@@ -60,7 +60,7 @@ function Money({ row, invTotal, className = "" }: { row: InvoiceCheckRow; invTot
   );
 }
 
-function ReviewRow({ row, onOpen }: { row: InvoiceCheckRow; onOpen: () => void }) {
+function ReviewRow({ row, onOpen, isAdmin }: { row: InvoiceCheckRow; onOpen: () => void; isAdmin: boolean }) {
   const st = STATUS_STYLE[row.status];
   const invTotal = row.invoices.reduce((a, i) => a + i.total, 0);
   // 나눠 낸 건은 함께 쓰는 입금요청까지 더한 합과 견준다(한 장 = 여러 건 합).
@@ -70,13 +70,16 @@ function ReviewRow({ row, onOpen }: { row: InvoiceCheckRow; onOpen: () => void }
   const nameCls = row.status === "REVIEW" ? "font-semibold text-[var(--apple-blue)]" : "text-[var(--apple-label)]";
   const shown = row.invoices.slice(0, 3);
 
-  const titleLink = (
-    <Link href={`/expenses/${row.expenseId}`} className="relative z-10 block max-w-full truncate text-[14px] font-medium text-[var(--apple-label)] hover:underline">
-      {row.title}
-      {row.fromPlan && (
-        <span className="ml-1.5 inline-flex h-4 items-center rounded-full bg-[var(--apple-tertiary-system-fill)] px-1.5 align-middle text-[10px] font-medium text-[var(--apple-secondary-label)]">계획</span>
-      )}
+  const planBadge = row.fromPlan && (
+    <span className="ml-1.5 inline-flex h-4 items-center rounded-full bg-[var(--apple-tertiary-system-fill)] px-1.5 align-middle text-[10px] font-medium text-[var(--apple-secondary-label)]">계획</span>
+  );
+  // 초대받은 사람은 남의 비용 상세를 못 연다 — 글자로만 보이고 누르면 계산서 시트가 열린다.
+  const titleLink = isAdmin ? (
+    <Link href={`/expenses/${row.expenseId}`} className="pointer-events-auto relative z-10 block max-w-full truncate text-[14px] font-medium text-[var(--apple-label)] hover:underline">
+      {row.title}{planBadge}
     </Link>
+  ) : (
+    <p className="block max-w-full truncate text-[14px] font-medium text-[var(--apple-label)]">{row.title}{planBadge}</p>
   );
   const holder = (
     <p className="truncate text-[12px] text-[var(--apple-secondary-label)]">
@@ -91,7 +94,7 @@ function ReviewRow({ row, onOpen }: { row: InvoiceCheckRow; onOpen: () => void }
       {/* 모바일·좁은 화면 */}
       <div className="pointer-events-none relative flex flex-col gap-0.5 lg:hidden">
         <div className="flex items-center justify-between gap-2">
-          <div className="pointer-events-auto min-w-0 flex-1">{titleLink}</div>
+          <div className="min-w-0 flex-1">{titleLink}</div>
           <span className={`inline-flex shrink-0 items-center gap-1 text-[12px] font-medium ${st.text}`}>
             <span className={`size-1.5 rounded-full ${st.dot}`} />{st.label}
           </span>
@@ -108,7 +111,7 @@ function ReviewRow({ row, onOpen }: { row: InvoiceCheckRow; onOpen: () => void }
         {row.invoices.length > 0 ? (
           <p className="truncate text-[11px] tabular-nums text-[var(--apple-secondary-label)]">
             <span className={row.status === "REVIEW" ? nameCls : ""}>{row.invoices[0].counterparty ?? "상호 없음"}</span>
-            {" · "}{row.invoices[0].issueDate.slice(0, 10).replace(/-/g, ".")}{" · "}{shortNo(row.invoices[0].documentNo)}
+            {" · "}{row.invoices[0].issueDate.slice(0, 10).replace(/-/g, ".")}{" · "}<span className="font-mono">{row.invoices[0].documentNo ?? "승인번호 없음"}</span>
             {multi && ` 외 ${row.invoices.length - 1}장`}
           </p>
         ) : (
@@ -119,7 +122,7 @@ function ReviewRow({ row, onOpen }: { row: InvoiceCheckRow; onOpen: () => void }
       {/* 넓은 화면 */}
       <div className={`pointer-events-none relative hidden items-center gap-x-3 lg:grid ${GRID}`}>
         <p className="text-[12px] tabular-nums text-[var(--apple-secondary-label)]">{fmtMd(row.date)}</p>
-        <div className="pointer-events-auto min-w-0">{titleLink}{holder}</div>
+        <div className="min-w-0">{titleLink}{holder}</div>
         <div className="text-right tabular-nums">
           <p className="text-[13px] font-medium text-[var(--apple-label)]">{won(row.amount)}</p>
           {row.sharedWith.length > 0 && (
@@ -398,7 +401,7 @@ export function InvoiceCheckClient({ month, company, isAdmin, companies }: {
                 </h2>
               )}
               <ul className="divide-y divide-[var(--apple-separator)] [&:not(:last-child)]:border-b [&:not(:last-child)]:border-[var(--apple-separator)]">
-                {g.rows.map((r) => <ReviewRow key={r.expenseId} row={r} onOpen={() => setDetailId(r.expenseId)} />)}
+                {g.rows.map((r) => <ReviewRow key={r.expenseId} row={r} isAdmin={isAdmin} onOpen={() => setDetailId(r.expenseId)} />)}
               </ul>
             </section>
           ))}

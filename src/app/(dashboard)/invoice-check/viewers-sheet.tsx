@@ -17,6 +17,8 @@ async function errMsg(res: Response, fallback: string) {
 
 export function ViewersSheet({ open, onClose }: { open: boolean; onClose: () => void }) {
   const [viewers, setViewers] = useState<InvoiceCheckViewer[]>([]);
+  // 초대 취소는 두 번 눌러 확정(브라우저 확인창 대신)
+  const [revoking, setRevoking] = useState<string | null>(null);
   const [companies, setCompanies] = useState<Company[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -163,8 +165,16 @@ export function ViewersSheet({ open, onClose }: { open: boolean; onClose: () => 
                           <div className="flex shrink-0 gap-1.5">
                             <button type="button" disabled={saving} className={pillGhost}
                               onClick={() => startEdit({ id: v.userId, name: v.name, email: v.email }, v.companies.map((c) => c.id))}>수정</button>
-                            <button type="button" disabled={saving} className={pillGhost}
-                              onClick={() => { if (window.confirm(`${v.name}님의 초대를 취소할까요?`)) void save(v.userId, [], "초대를 취소했어요"); }}>초대 취소</button>
+                            {revoking === v.userId ? (
+                              <>
+                                <button type="button" disabled={saving}
+                                  className={`${pillGhost} border-[var(--apple-red)]/40 text-[var(--apple-red)]`}
+                                  onClick={() => { setRevoking(null); void save(v.userId, [], "초대를 취소했어요"); }}>정말 취소</button>
+                                <button type="button" disabled={saving} className={pillGhost} onClick={() => setRevoking(null)}>그대로 두기</button>
+                              </>
+                            ) : (
+                              <button type="button" disabled={saving} className={pillGhost} onClick={() => setRevoking(v.userId)}>초대 취소</button>
+                            )}
                           </div>
                         </div>
                         <div className="flex flex-wrap gap-1">

@@ -109,7 +109,7 @@ export default async function DashboardLayout({
     return Promise.race([guarded, timeout]);
   };
 
-  const [cachedUser, notifResult] = await Promise.all([
+  const [cachedUser, notifResult, invited] = await Promise.all([
     layoutTimer(getCachedCurrentUser(), null, "profile"),
     layoutTimer(
       supabase
@@ -121,15 +121,13 @@ export default async function DashboardLayout({
       { count: 0 } as { count: number | null },
       "unread-count",
     ),
+    // 계산서 대조 초대 — 관리자는 원래 메뉴에 있어 아래에서 무시한다. 멈추거나 실패하면 메뉴만 빠진다.
+    layoutTimer(hasInvoiceCheckInvite(authUser.id), false, "invoice-check-invite"),
   ]);
 
   const { count: unreadCount } = notifResult;
 
-  // 계산서 대조 초대(관리자는 원래 메뉴에 있다). 조회가 멈추거나 실패하면 메뉴만 빠진다.
-  const invoiceCheck =
-    cachedUser != null && cachedUser.role !== "ADMIN"
-      ? await layoutTimer(hasInvoiceCheckInvite(cachedUser.id), false, "invoice-check-invite")
-      : false;
+  const invoiceCheck = cachedUser != null && cachedUser.role !== "ADMIN" && invited;
 
   // Redirect to onboarding if profile is incomplete
   if (cachedUser && !cachedUser.onboardingCompleted) {

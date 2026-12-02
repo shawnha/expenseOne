@@ -17,6 +17,12 @@ const bodySchema = z.discriminatedUnion("action", [
   z.object({ action: z.literal("clear"), expenseId: z.uuid() }),
 ]);
 
+// 배포 직후 옛 화면(옛 번들)이 아직 부르는 읽기 — 새 경로로 넘긴다. 2026-12 말 지워도 된다.
+export async function GET(request: NextRequest) {
+  const { GET: read } = await import("@/app/api/invoice-check/route");
+  return read(request);
+}
+
 export async function POST(request: NextRequest) {
   try {
     const admin = await requireAdmin();
