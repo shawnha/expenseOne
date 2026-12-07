@@ -21,14 +21,18 @@ export type CheckStatus =
   | "DIFF" // 상대방 계산서는 있는데 금액이 다름
   | "MISSING" // 아직 없음
   | "NOT_NEEDED" // 계산서 안 받는 건 (관리자가 정함)
+  | "PENDING" // 계산서는 왔고 입금요청이 승인 대기 (계산서에서 시작한 줄)
+  | "NO_REQUEST" // 계산서는 왔는데 짝이 되는 입금요청이 없음 (계산서에서 시작한 줄)
   | "UNMAPPED"; // 법인이 ERP 에 없어 대조 불가
 
 export interface CheckExpense {
   id: string;
   /** ERP 법인 코드(HOK·HOR·HOP·HOW). 없으면 대조 불가. */
   entityCode: string | null;
-  /** 원화 총액(선지급 건도 총액). */
+  /** 지금까지 보내기로 승인한 원화 금액(부분 선지급이면 선금만). */
   amount: number;
+  /** 부분 선지급이면 요청 총액 — 잔금을 보내기 전에 총액으로 계산서가 올 수 있다. */
+  fullAmount?: number;
   /** YYYY-MM-DD */
   date: string;
   accountHolder: string | null;
@@ -64,6 +68,8 @@ export interface CheckResult {
   diff: number;
   /** 비용 금액이 계산서의 공급가액과 같다 = 부가세만큼 차이. */
   vatGap: boolean;
+  /** 견준 금액 — amount, 총액 계산서와 맞았으면 fullAmount. */
+  basis: number;
   /** 예금주가 개인 이름처럼 보인다(계산서가 없는 건일 수 있음). MISSING 에서만. */
   personalHint: boolean;
 }
@@ -213,7 +219,9 @@ export function matchInvoices(
   const byId = new Map(rawInvoices.map((i) => [i.id, i]));
   const used = new Set<number>();
   const out = new Map<string, CheckResult>();
+  const amountOf = new Map(expenses.map((e) => [e.id, e.amount]));
   const base = (id: string): CheckResult => ({
+    basis: amountOf.get(id) ?? 0,
     expenseId: id, status: "MISSING", invoiceIds: [], sharedWith: [], diff: 0, vatGap: false, personalHint: false,
   });
 
@@ -233,14 +241,14 @@ export function matchInvoices(
       linkedBy.set(iid, [...(linkedBy.get(iid) ?? []), e.id]);
     }
   }
-  const amountOf = new Map(expenses.map((e) => [e.id, e.amount]));
   for (const e of order) {
     const d = decisions.get(e.id);
     if (d?.kind !== "LINKED") continue;
     const shared = [...new Set(d.invoiceIds.flatMap((iid) => linkedBy.get(iid) ?? []))].filter((x) => x !== e.id);
     const invTotal = d.invoiceIds.reduce((s, iid) => s + (byId.get(iid)?.total ?? 0), 0);
-    const expTotal = e.amount + shared.reduce((s, x) => s + (amountOf.get(x) ?? 0), 0);
-    out.set(e.id, { ...base(e.id), status: "LINKED", invoiceIds: d.invoiceIds, sharedWith: shared, diff: invTotal - expTotal });
+    const others = shared.reduce((s, x) => s + (amountOf.get(x) ?? 0), 0);
+    const basis = e.fullAmount != null && invTotal === e.fullAmount + others ? e.fullAmount : e.amount;
+    out.set(e.id, { ...base(e.id), status: "LINKED", invoiceIds: d.invoiceIds, sharedWith: shared, basis, diff: invTotal - basis - others });
   }
 
   const open = () => order.filter((e) => !out.has(e.id));
@@ -283,12 +291,22 @@ export function matchInvoices(
     out.set(e.id, { ...base(e.id), status: "MATCHED", invoiceIds: sub.map((i) => i.id) });
   }
 
-  // 4) 금액만 같음 → 확인 필요
+  // 3-1) 부분 선지급인데 총액으로 온 계산서 한 장
   for (const e of open()) {
-    const hit = free(e).find((i) => i.total === e.amount);
+    if (e.fullAmount == null) continue;
+    const hit = free(e).find((i) => i.total === e.fullAmount && sameParty(e, i));
     if (hit) {
       used.add(hit.id);
-      out.set(e.id, { ...base(e.id), status: "REVIEW", invoiceIds: [hit.id] });
+      out.set(e.id, { ...base(e.id), status: "MATCHED", invoiceIds: [hit.id], basis: e.fullAmount });
+    }
+  }
+
+  // 4) 금액만 같음 → 확인 필요
+  for (const e of open()) {
+    const hit = free(e).find((i) => i.total === e.amount || i.total === e.fullAmount);
+    if (hit) {
+      used.add(hit.id);
+      out.set(e.id, { ...base(e.id), status: "REVIEW", invoiceIds: [hit.id], basis: hit.total });
     }
   }
 

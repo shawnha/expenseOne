@@ -5,7 +5,7 @@ import Link from "next/link";
 import { Check } from "lucide-react";
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import type { InvoiceCheckRow, InvoiceDetail } from "@/services/invoice-check.service";
-import { fmtBizNo, fmtDate, paidFor, pillGhost, pillPrimary, signedWon, STATUS_STYLE, won } from "./invoice-parts";
+import { fmtBizNo, fmtDate, paidFor, PAYMENT_STYLE, PaymentBadge, pillGhost, pillPrimary, signedWon, STATUS_STYLE, won } from "./invoice-parts";
 
 type Loaded = { state: "loading" } | { state: "error"; message: string } | { state: "ok"; data: InvoiceDetail };
 
@@ -118,23 +118,23 @@ export function InvoiceSheet({ row, isAdmin, busy, onClose, onApprove, onPick, o
   onNotNeeded: (row: InvoiceCheckRow, note: string) => Promise<boolean>;
   onClear: (row: InvoiceCheckRow) => void;
 }) {
-  const expenseId = row?.expenseId;
+  const rowKey = row?.key;
   const [idx, setIdx] = useState(0);
   const [cache, setCache] = useState<Record<string, Loaded>>({});
   const [askNote, setAskNote] = useState(false);
   const [memo, setMemo] = useState("");
 
-  useEffect(() => { setIdx(0); setAskNote(false); setMemo(""); }, [expenseId]);
+  useEffect(() => { setIdx(0); setAskNote(false); setMemo(""); }, [rowKey]);
 
   const inv = row?.invoices[Math.min(idx, Math.max(row.invoices.length - 1, 0))];
-  const key = expenseId && inv ? `${expenseId}:${inv.id}` : null;
+  const key = rowKey && inv ? `${rowKey}:${inv.id}` : null;
   const cur = key ? cache[key] : undefined;
 
   useEffect(() => {
-    if (!key || !expenseId || !inv || cache[key]?.state === "ok") return;
+    if (!key || !row || !inv || cache[key]?.state === "ok") return;
     const ctrl = new AbortController();
     setCache((c) => ({ ...c, [key]: { state: "loading" } }));
-    fetch(`/api/invoice-check/invoice?${new URLSearchParams({ expenseId, invoiceId: String(inv.id) })}`, { signal: ctrl.signal, cache: "no-store" })
+    fetch(`/api/invoice-check/invoice?${new URLSearchParams({ ...(row.expenseId ? { expenseId: row.expenseId } : {}), invoiceId: String(inv.id) })}`, { signal: ctrl.signal, cache: "no-store" })
       .then(async (res) => {
         const j = await res.json().catch(() => null);
         if (!res.ok) throw new Error(j?.error?.message ?? "계산서를 읽지 못했어요.");
@@ -151,7 +151,7 @@ export function InvoiceSheet({ row, isAdmin, busy, onClose, onApprove, onPick, o
 
   const invTotal = row ? row.invoices.reduce((a, i) => a + i.total, 0) : 0;
   // 나눠 낸 건은 함께 쓰는 입금요청까지 더한 합과 견준다.
-  const delta = row ? invTotal - paidFor(row) : 0;
+  const delta = row?.kind === "REQUEST" ? invTotal - paidFor(row) : 0;
   const st = row ? STATUS_STYLE[row.status] : null;
   const canPick = !!row && row.status !== "UNMAPPED";
   const canApprove = !!row && (row.status === "REVIEW" || row.status === "DIFF") && row.invoices.length > 0;
@@ -165,7 +165,7 @@ export function InvoiceSheet({ row, isAdmin, busy, onClose, onApprove, onPick, o
           <div className="mx-auto flex min-h-0 w-full max-w-2xl flex-1 flex-col">
             <SheetHeader className="pr-12">
               <SheetTitle className="break-words">
-                <Link href={`/expenses/${row.expenseId}`} className="hover:underline">{row.title}</Link>
+                {isAdmin && row.expenseId ? <Link href={`/expenses/${row.expenseId}`} className="hover:underline">{row.title}</Link> : row.title}
               </SheetTitle>
               <SheetDescription className="break-words">
                 {[fmtDate(row.date), row.accountHolder && `받는 분 ${row.accountHolder}`, row.companyName, row.submitterName].filter(Boolean).join(" · ")}
@@ -176,7 +176,10 @@ export function InvoiceSheet({ row, isAdmin, busy, onClose, onApprove, onPick, o
               <div className="mb-3 grid grid-cols-[1fr_1fr_auto] items-center gap-2 rounded-xl bg-[var(--apple-tertiary-system-fill)] px-3 py-2 text-[13px] tabular-nums">
                 <div>
                   <p className="text-[11px] text-[var(--apple-secondary-label)]">입금요청</p>
-                  <p className="font-semibold text-[var(--apple-label)]">{won(row.amount)}</p>
+                  <p className="font-semibold text-[var(--apple-label)]">{row.amount > 0 ? won(row.amount) : "-"}</p>
+                  {row.fullAmount != null && row.fullAmount !== row.amount && (
+                    <p className="text-[11px] text-[var(--apple-secondary-label)]">총 {won(row.fullAmount)} 중 선금</p>
+                  )}
                   {row.sharedWith.length > 0 && (
                     <p className="text-[11px] text-[var(--apple-secondary-label)]">{row.sharedWith.length + 1}건 합 {won(paidFor(row))}</p>
                   )}
@@ -191,7 +194,7 @@ export function InvoiceSheet({ row, isAdmin, busy, onClose, onApprove, onPick, o
                   <span className={`inline-flex items-center gap-1 text-[12px] font-medium ${st.text}`}>
                     <span className={`size-1.5 rounded-full ${st.dot}`} />{st.label}
                   </span>
-                  {row.invoices.length > 0 && (
+                  {row.kind === "REQUEST" && row.invoices.length > 0 && (
                     <p className={`text-[12px] ${delta === 0 ? "text-[var(--apple-green)]" : "text-[var(--apple-orange)]"}`}>
                       {delta === 0 ? <Check aria-label="금액 같음" className="ml-auto size-3.5" /> : signedWon(delta)}
                     </p>
@@ -199,6 +202,11 @@ export function InvoiceSheet({ row, isAdmin, busy, onClose, onApprove, onPick, o
                 </div>
               </div>
 
+              <p className="mb-2 flex flex-wrap items-baseline gap-x-2 text-[12px] text-[var(--apple-secondary-label)]">
+                <PaymentBadge row={row} />
+                {row.payment.state === "PARTIAL" && row.payment.paid > 0 && <span className="tabular-nums">{won(row.payment.paid)} 보냄</span>}
+                <span>{PAYMENT_STYLE[row.payment.state].hint}</span>
+              </p>
               {row.vatGap && <p className="mb-2 text-[12px] text-[var(--apple-orange)]">입금액이 공급가액과 같아요 — 부가세만큼 차이</p>}
               {row.status === "LINKED" && (
                 <p className="mb-2 text-[12px] text-[var(--apple-secondary-label)]">직접 연결{row.decidedByName ? ` · ${row.decidedByName}` : ""}{row.note ? ` · ${row.note}` : ""}</p>
@@ -243,7 +251,7 @@ export function InvoiceSheet({ row, isAdmin, busy, onClose, onApprove, onPick, o
               )}
             </div>
 
-            {isAdmin && (
+            {isAdmin && row.expenseId && (
               <div className="border-t border-[var(--apple-separator)] p-4">
                 {askNote ? (
                   <form className="flex flex-wrap items-center gap-2"

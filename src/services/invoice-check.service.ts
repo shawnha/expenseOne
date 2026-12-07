@@ -2,6 +2,8 @@
 // 입금요청 ↔ 매입 세금계산서 대조 (관리자 전용)
 //
 // 계산서는 ERP(hanahone_erp.invoices)가 클로브로 하루 4번 홈택스에서 모은 것을 **읽기만** 한다.
+// 승인된 입금요청마다 한 줄 + 그 달에 온 계산서 중 짝이 없는 것도 한 줄(계산서가 오면 무조건 보인다, 2026-12-07).
+// 입금 여부는 ERP 은행 출금 기록으로 확인한다(lib/invoice-check/payment.ts).
 // 자동 짝은 볼 때마다 다시 맞추고(lib/invoice-check/match.ts), 관리자가 정한 것만 0041 표에 저장한다.
 //
 // ⚠️ ERP 를 못 읽으면 에러를 그대로 올린다. 빈 목록으로 넘기면 전부 「아직 없음」으로 보여 틀린 결론이 된다.
@@ -16,12 +18,15 @@ import { expenseInvoiceChecks, expenseInvoiceLinks, invoiceCheckViewers } from "
 import {
   WINDOW_AFTER_DAYS,
   WINDOW_BEFORE_DAYS,
+  cancelCredits,
   matchInvoices,
   type CheckExpense,
   type CheckInvoice,
   type CheckStatus,
   type Decision,
 } from "@/lib/invoice-check/match";
+import { matchPayments, type BankOut, type PayTarget } from "@/lib/invoice-check/payment";
+import { prePaidSplit } from "@/lib/utils/pre-paid";
 import { AppError } from "./attachment.service";
 
 /** 익스펜스원 회사 slug → ERP 법인 코드 (hanahone_erp.entities 이름으로 확인, 2026-12-02). HOI 는 원화 계산서가 없다. */
@@ -42,9 +47,29 @@ export interface InvoiceRef {
   total: number;
 }
 
+/**
+ * 입금 여부. PAID 입금됨 / PARTIAL 일부만 / LIKELY 금액만 같은 출금 있음 / UNPAID 출금 기록 없음 /
+ * WAIT_BANK 마지막 은행 확인 뒤에 승인돼 아직 알 수 없음.
+ */
+export interface PaymentInfo {
+  state: "PAID" | "PARTIAL" | "LIKELY" | "UNPAID" | "WAIT_BANK";
+  date: string | null;
+  /** 확인된 입금액 */
+  paid: number;
+}
+
 export interface InvoiceCheckRow {
-  expenseId: string;
+  /** 줄 열쇠 — 입금요청 id 또는 "inv:<계산서 id>" */
+  key: string;
+  /** REQUEST 승인된 입금요청에서 시작 / INVOICE 계산서에서 시작(승인된 입금요청이 없음) */
+  kind: "REQUEST" | "INVOICE";
+  /** INVOICE 줄은 null(승인 대기 입금요청이 있어도 여기서 고치지 못한다) */
+  expenseId: string | null;
+  payment: PaymentInfo;
+  /** 부분 선지급이면 요청 총액 */
+  fullAmount: number | null;
   title: string;
+  /** 계산서와 견줄 금액(부분 선지급이면 선금). INVOICE 줄은 승인 대기 요청액 또는 0. */
   amount: number;
   date: string;
   accountHolder: string | null;
@@ -66,8 +91,8 @@ export interface InvoiceCheckRow {
 export interface InvoiceCheckView {
   month: string;
   rows: InvoiceCheckRow[];
-  /** 법인별 ERP 계산서 마지막 적재 시각(ISO) */
-  freshness: { entityCode: string; companySlug: string; loadedAt: string | null }[];
+  /** 법인별 ERP 가 계산서·은행을 마지막으로 잘 확인한 시각(ISO). 새로 들어온 게 없어도 움직인다. */
+  freshness: { entityCode: string; companySlug: string; loadedAt: string | null; bankAt: string | null }[];
 }
 
 function monthRange(month: string) {
@@ -76,37 +101,63 @@ function monthRange(month: string) {
   return {
     start: iso(new Date(Date.UTC(y, m - 1, 1))),
     end: iso(new Date(Date.UTC(y, m, 0))),
-    // 옆 달 비용이 같은 계산서를 먼저 가져가는지까지 보려고 앞뒤 한 달씩 함께 맞춘다
-    wideStart: iso(new Date(Date.UTC(y, m - 2, 1))),
-    wideEnd: iso(new Date(Date.UTC(y, m + 1, 0))),
+    // 이 달 계산서의 짝이 될 수 있는 비용(앞 60일~뒤 75일)을 모두 함께 맞춘다 — 빠뜨리면 「입금요청 없음」으로 잘못 나온다
+    wideStart: iso(new Date(Date.UTC(y, m - 3, 1))),
+    wideEnd: iso(new Date(Date.UTC(y, m + 3, 0))),
   };
 }
+
+/** 계산서 작성일 기준으로 출금을 찾는 범위 */
+const PAY_BEFORE_DAYS = 45;
+const PAY_AFTER_DAYS = 90;
 
 const num = (v: unknown) => Math.round(Number(v ?? 0));
 const digits = (v: string | null | undefined) => (v ?? "").replace(/\D/g, "");
 
 type ExpenseRow = {
-  id: string; title: string; amount: number; date: string; account_holder: string | null; account_number: string | null;
-  slug: string; company_name: string; submitter_name: string | null; settlement_biz_no: string | null; from_plan: boolean;
+  id: string; title: string; amount: number; full_amount: number | null; pay_parts: number[]; approved_at: string | null;
+  date: string; account_holder: string | null; account_number: string | null;
+  slug: string; company_name: string; submitter_name: string | null; settlement_biz_no: string | null; is_settlement: boolean; from_plan: boolean;
 };
 
-/** 대조 대상: 승인된 원화 입금요청, 원천징수 아님. */
-async function loadExpenses(from: string, to: string, companySlugs: string[]): Promise<ExpenseRow[]> {
+type ExpenseDbRow = Omit<ExpenseRow, "full_amount" | "pay_parts"> & {
+  is_pre_paid: boolean; pre_paid_percentage: number | null; pre_paid_fixed: string | null; remaining_approved: boolean;
+};
+
+/** 대조 대상: 승인된(또는 승인 대기) 원화 입금요청, 원천징수 아님. 부분 선지급은 잔금 승인 전까지 선금만 보낸 것으로 본다. */
+async function loadExpenses(from: string, to: string, companySlugs: string[], status: "APPROVED" | "SUBMITTED" = "APPROVED"): Promise<ExpenseRow[]> {
   if (companySlugs.length === 0) return [];
-  const rows = await db.execute<ExpenseRow>(sql`
-    SELECT e.id, e.title, e.amount, e.transaction_date::text AS date, e.account_holder, e.account_number,
+  const rows = await db.execute<ExpenseDbRow>(sql`
+    SELECT e.id, e.title, e.amount, e.approved_at::text AS approved_at,
+           e.is_pre_paid, e.pre_paid_percentage, pp.amount::text AS pre_paid_fixed, e.remaining_payment_approved AS remaining_approved, e.transaction_date::text AS date, e.account_holder, e.account_number,
            c.slug, c.name AS company_name, u.name AS submitter_name,
            (SELECT b.biz_no FROM expenseone.brand_settlement_subjects b
              WHERE b.source_type = 'REQUEST' AND b.source_id = e.id AND b.biz_no IS NOT NULL LIMIT 1) AS settlement_biz_no,
+           EXISTS (SELECT 1 FROM expenseone.brand_settlement_subjects b
+             WHERE b.source_type = 'REQUEST' AND b.source_id = e.id) AS is_settlement,
            EXISTS (SELECT 1 FROM expenseone.plan_expense_links p WHERE p.expense_id = e.id) AS from_plan
       FROM expenseone.expenses e
       JOIN expenseone.companies c ON c.id = e.company_id
       LEFT JOIN expenseone.users u ON u.id = e.submitted_by_id
-     WHERE e.type = 'DEPOSIT_REQUEST' AND e.status = 'APPROVED'
+      LEFT JOIN expenseone.expense_pre_paid_amounts pp ON pp.expense_id = e.id
+     WHERE e.type = 'DEPOSIT_REQUEST' AND e.status = ${status}
        AND e.currency = 'KRW' AND NOT e.has_freelancer_withholding
        AND e.transaction_date BETWEEN ${from}::date AND ${to}::date
        AND c.slug IN (${sql.join(companySlugs.map((x) => sql`${x}`), sql`, `)})`);
-  return [...rows].map((r) => ({ ...r, amount: num(r.amount) }));
+  return [...rows].map((r) => {
+    const total = num(r.amount);
+    const split = prePaidSplit({
+      amount: total, isPrePaid: r.is_pre_paid, prePaidPercentage: r.pre_paid_percentage,
+      prePaidFixedAmount: r.pre_paid_fixed == null ? null : num(r.pre_paid_fixed),
+    });
+    const depositOnly = !!split && !r.remaining_approved;
+    return {
+      ...r,
+      amount: depositOnly ? split.prePaidAmount : total,
+      full_amount: depositOnly ? total : null,
+      pay_parts: split && !depositOnly ? [split.prePaidAmount, split.remainingAmount] : [depositOnly ? split!.prePaidAmount : total],
+    };
+  });
 }
 
 type InvoiceDbRow = {
@@ -187,16 +238,48 @@ async function loadLearnedBizNos(): Promise<Map<string, string[]>> {
   return out;
 }
 
+/** ERP 가 마지막으로 잘 확인한 시각. 계산서(clobe-invoices)·은행(*_bank) 실행 기록에서 읽는다. */
 async function loadFreshness(entityCodes: string[]) {
-  if (entityCodes.length === 0) return new Map<string, string>();
-  const rows = await db.execute<{ entity_code: string; loaded_at: string | null }>(sql`
-    SELECT i.entity_code, max(greatest(i.created_at, i.updated_at))::text AS loaded_at
-      FROM hanahone_erp.invoices i
-     WHERE i.direction = 'purchase' AND i.source_kind = 'tax_invoice'
-       AND i.entity_code IN (${sql.join(entityCodes.map((c) => sql`${c}`), sql`, `)})
+  const out = new Map<string, { loadedAt: string | null; bankAt: string | null }>();
+  if (entityCodes.length === 0) return out;
+  const rows = await db.execute<{ entity_code: string; loaded_at: string | null; bank_at: string | null }>(sql`
+    SELECT g.entity_code,
+           max(g.started_at) FILTER (WHERE g.source = 'clobe-invoices')::text AS loaded_at,
+           max(g.started_at) FILTER (WHERE g.source IN ('codef_woori_bank', 'codef_shinhan_bank'))::text AS bank_at
+      FROM hanahone_erp.ingest_runs g
+     WHERE g.status = 'ok' AND g.source IN ('clobe-invoices', 'codef_woori_bank', 'codef_shinhan_bank')
+       AND g.entity_code IN (${sql.join(entityCodes.map((c) => sql`${c}`), sql`, `)})
      GROUP BY 1`);
-  return new Map([...rows].map((r) => [r.entity_code, r.loaded_at ? new Date(r.loaded_at).toISOString() : null] as const).filter((x): x is [string, string] => !!x[1]));
+  const iso = (v: string | null) => (v ? new Date(v).toISOString() : null);
+  for (const r of rows) out.set(r.entity_code, { loadedAt: iso(r.loaded_at), bankAt: iso(r.bank_at) });
+  return out;
 }
+
+/** 은행 출금만(카드·중복 빼고). */
+async function loadBankOuts(entityCodes: string[], from: string, to: string): Promise<BankOut[]> {
+  if (entityCodes.length === 0) return [];
+  const rows = await db.execute<{ id: string; entity_code: string; date: string; amount: string; counterparty: string | null; expense_id: string | null }>(sql`
+    SELECT t.id::text AS id, t.entity_code, t.date::text AS date, t.amount::text AS amount, t.counterparty, t.expense_id::text AS expense_id
+      FROM hanahone_erp.transactions t
+     WHERE t.type = 'out' AND t.source_type IN ('codef_woori_bank', 'codef_shinhan_bank', 'codef_ibk_bank', 'woori_bank')
+       AND t.is_duplicate IS NOT TRUE AND t.is_cancel IS NOT TRUE
+       AND t.entity_code IN (${sql.join(entityCodes.map((c) => sql`${c}`), sql`, `)})
+       AND t.date BETWEEN ${from}::date AND ${to}::date`);
+  return [...rows].map((r) => ({
+    id: r.id, entityCode: r.entity_code, date: r.date, amount: num(r.amount), counterparty: r.counterparty, expenseId: r.expense_id,
+  }));
+}
+
+/** 관리자가 어느 비용에든 연결해 둔 계산서 — 읽은 기간 밖 비용에 연결됐어도 「입금요청 없음」으로 나오면 안 된다. */
+async function loadLinkedInvoiceIds(): Promise<Set<number>> {
+  const rows = await db.execute<{ id: string }>(sql`
+    SELECT DISTINCT l.invoice_id::text AS id FROM expenseone.expense_invoice_links l
+      JOIN expenseone.expenses e ON e.id = l.expense_id AND e.status = 'APPROVED'`);
+  return new Set([...rows].map((r) => Number(r.id)));
+}
+
+const addDays = (d: string, n: number) => new Date(Date.parse(`${d}T00:00:00Z`) + n * 86_400_000).toISOString().slice(0, 10);
+const kstDay = (ts: string) => new Date(new Date(ts).getTime() + 9 * 3_600_000).toISOString().slice(0, 10);
 
 /** 볼 수 있는 법인 slug(ERP 대조가 되는 법인만). 관리자는 전부, 그 밖은 초대받은 활성 법인. 없으면 빈 배열. */
 export async function getInvoiceCheckAccess(user: { id: string; role: string }): Promise<{ isAdmin: boolean; companySlugs: string[] }> {
@@ -218,40 +301,111 @@ export async function getInvoiceCheck(params: { month: string; companySlugs: str
   const slugs = params.companySlugs.filter((s) => COMPANY_ENTITY[s]);
   const entityCodes = [...new Set(slugs.map((s) => COMPANY_ENTITY[s]).filter(Boolean))];
 
-  const [expenseRows, invoices, learned, freshness] = await Promise.all([
+  // 연결 풀(max 5)보다 많이 한꺼번에 던지면 풀러에서 응답이 돌아오지 않는다(2026-12-07 확인) — 네 개씩 나눈다
+  const [expenseRows, pendingRows, invoices, learned] = await Promise.all([
     loadExpenses(r.wideStart, r.wideEnd, slugs),
+    loadExpenses(r.wideStart, r.wideEnd, slugs, "SUBMITTED"),
     loadInvoices(entityCodes, r.wideStart, r.wideEnd),
     loadLearnedBizNos(),
+  ]);
+  const [freshness, outs, linkedIds, companyRows] = await Promise.all([
     loadFreshness(entityCodes),
+    loadBankOuts(entityCodes, addDays(r.wideStart, -PAY_BEFORE_DAYS), addDays(r.wideEnd, PAY_AFTER_DAYS)),
+    loadLinkedInvoiceIds(),
+    slugs.length ? db.select({ slug: companies.slug, name: companies.name }).from(companies).where(inArray(companies.slug, slugs)) : Promise.resolve([]),
   ]);
   const { decisions, meta, snapshots } = await loadDecisions(expenseRows.map((e) => e.id));
 
-  const checkExpenses: CheckExpense[] = expenseRows.map((e) => ({
+  const toCheck = (e: ExpenseRow): CheckExpense => ({
     id: e.id,
     entityCode: COMPANY_ENTITY[e.slug] ?? null,
     amount: e.amount,
+    fullAmount: e.full_amount ?? undefined,
     date: e.date,
     accountHolder: e.account_holder,
     knownBizNos: [
       ...(e.settlement_biz_no ? [digits(e.settlement_biz_no)] : []),
       ...(learned.get(digits(e.account_number)) ?? []),
     ],
-  }));
+  });
   // 연결해 둔 계산서가 이번에 읽은 범위 밖이면 복사해 둔 값으로 보여 준다
   const invoiceById = new Map<number, InvoiceRef>(snapshots);
   for (const i of invoices) invoiceById.set(i.id, i);
-  const results = matchInvoices(checkExpenses, [...invoices, ...[...snapshots.values()].filter((s) => !invoices.some((i) => i.id === s.id)).map((s) => ({ ...s, entityCode: "_snapshot" }))], decisions);
+  const results = matchInvoices(expenseRows.map(toCheck), [...invoices, ...[...snapshots.values()].filter((s) => !invoices.some((i) => i.id === s.id)).map((s) => ({ ...s, entityCode: "_snapshot" }))], decisions);
 
+  // 짝이 정해진 계산서(금액 다름은 후보일 뿐이라 뺀다). 남은 것 중 이 달에 온 계산서를 한 줄씩 보여 준다.
+  const taken = new Set<number>(linkedIds);
+  for (const x of results.values()) if (x.status !== "DIFF") for (const id of x.invoiceIds) taken.add(id);
+  const leftover = cancelCredits(invoices).filter((i) => i.total > 0 && !taken.has(i.id));
+  // 승인 대기 요청은 남은 계산서하고만, 상대방·금액이 다 맞을 때만
+  const pendingMatch = matchInvoices(pendingRows.map(toCheck), leftover, new Map());
+  const pendingOf = new Map<number, ExpenseRow>();
+  for (const e of pendingRows) {
+    const x = pendingMatch.get(e.id);
+    if (x?.status === "MATCHED") for (const id of x.invoiceIds) if (!pendingOf.has(id)) pendingOf.set(id, e);
+  }
+
+  const invKey = (id: number) => `inv:${id}`;
+  const refDay = (e: ExpenseRow) => (e.approved_at ? kstDay(e.approved_at) : e.date);
+  const targets: PayTarget[] = [
+    ...expenseRows.map((e): PayTarget => {
+      const ref = refDay(e);
+      return {
+        key: e.id, entityCode: COMPANY_ENTITY[e.slug], parts: e.pay_parts, expenseId: e.id, refDate: ref,
+        names: [e.account_holder],
+        from: addDays(e.date < ref ? e.date : ref, -10),
+        // 잔금은 한참 뒤에 나갈 수 있다
+        to: addDays(ref, e.pay_parts.length > 1 ? PAY_AFTER_DAYS : 45),
+        batchKey: e.is_settlement ? `settle:${e.slug}:${ref}` : null,
+        allowLikely: true,
+      };
+    }),
+    ...leftover.map((i): PayTarget => ({
+      key: invKey(i.id), entityCode: i.entityCode, parts: [i.total], expenseId: null, refDate: i.issueDate,
+      names: [i.counterparty, pendingOf.get(i.id)?.account_holder ?? null],
+      from: addDays(i.issueDate, -PAY_BEFORE_DAYS),
+      to: addDays(i.issueDate, PAY_AFTER_DAYS),
+      batchKey: i.bizNo ? `inv:${i.entityCode}:${i.bizNo}:${i.issueDate.slice(0, 7)}` : null,
+      batchNeedsName: true,
+    })),
+  ];
+  // 입금요청이 먼저 출금을 가져가고, 남은 출금으로 계산서만 있는 건을 본다
+  const pays = matchPayments(targets.filter((t) => t.expenseId), outs);
+  const spent = new Set([...pays.values()].flatMap((p) => p.outIds));
+  const invPays = matchPayments(targets.filter((t) => !t.expenseId), outs.filter((o) => !spent.has(o.id)));
+
+  const requestPayment = (e: ExpenseRow, basis: number): PaymentInfo => {
+    const p = pays.get(e.id)!;
+    if (p.state === "NONE") {
+      const bankAt = freshness.get(COMPANY_ENTITY[e.slug])?.bankAt;
+      const waiting = !!e.approved_at && !!bankAt && new Date(e.approved_at).getTime() > Date.parse(bankAt);
+      return { state: waiting ? "WAIT_BANK" : "UNPAID", date: null, paid: 0 };
+    }
+    // 선금만 보냈는데 계산서는 총액으로 왔다 = 아직 다 보내지 않았다
+    if (p.state === "PAID" && basis > e.amount) return { state: "PARTIAL", date: p.date, paid: p.paid };
+    return { state: p.state, date: p.date, paid: p.paid };
+  };
+
+  const inMonth = (d: string) => d >= r.start && d <= r.end;
   const byId = new Map(expenseRows.map((e) => [e.id, e]));
-  const rows: InvoiceCheckRow[] = expenseRows
-    .filter((e) => e.date >= r.start && e.date <= r.end)
+  const requestRows: InvoiceCheckRow[] = expenseRows
+    .filter((e) => {
+      if (inMonth(e.date)) return true;
+      // 다른 달에 입금했어도 이 달에 온 계산서면 보여 준다
+      const x = results.get(e.id)!;
+      return x.status !== "DIFF" && x.invoiceIds.some((id) => inMonth(invoiceById.get(id)?.issueDate ?? ""));
+    })
     .map((e) => {
       const res = results.get(e.id)!;
       const m = meta.get(e.id);
       return {
+        key: e.id,
+        kind: "REQUEST" as const,
         expenseId: e.id,
+        payment: requestPayment(e, res.basis),
+        fullAmount: e.full_amount,
         title: e.title,
-        amount: e.amount,
+        amount: res.basis,
         date: e.date,
         accountHolder: e.account_holder,
         companySlug: e.slug,
@@ -268,15 +422,47 @@ export async function getInvoiceCheck(params: { month: string; companySlugs: str
         note: m?.note ?? null,
         decidedByName: m?.by ?? null,
       };
-    })
-    .sort((a, b) => a.date.localeCompare(b.date) || a.expenseId.localeCompare(b.expenseId));
+    });
+
+  const slugOf = new Map(slugs.map((s) => [COMPANY_ENTITY[s], s]));
+  const nameOf = new Map(companyRows.map((c) => [c.slug, c.name]));
+  const invoiceRows: InvoiceCheckRow[] = leftover
+    .filter((i) => inMonth(i.issueDate) && slugOf.has(i.entityCode))
+    .map((i) => {
+      const slug = slugOf.get(i.entityCode)!;
+      const pending = pendingOf.get(i.id);
+      const p = invPays.get(invKey(i.id))!;
+      return {
+        key: invKey(i.id),
+        kind: "INVOICE" as const,
+        expenseId: null,
+        payment: { state: p.state === "NONE" ? "UNPAID" as const : p.state, date: p.date, paid: p.paid },
+        fullAmount: null,
+        title: pending?.title ?? i.counterparty ?? "상호 없음",
+        amount: pending?.amount ?? 0,
+        date: i.issueDate,
+        accountHolder: pending?.account_holder ?? null,
+        companySlug: slug,
+        companyName: nameOf.get(slug) ?? slug,
+        submitterName: pending?.submitter_name ?? null,
+        fromPlan: !!pending?.from_plan,
+        status: pending ? "PENDING" as const : "NO_REQUEST" as const,
+        invoices: [invoiceById.get(i.id)!],
+        sharedWith: [],
+        diff: 0,
+        vatGap: false,
+        personalHint: false,
+        note: null,
+        decidedByName: null,
+      };
+    });
 
   return {
     month,
-    rows,
+    rows: [...requestRows, ...invoiceRows].sort((a, b) => a.date.localeCompare(b.date) || a.key.localeCompare(b.key)),
     freshness: slugs
       .filter((s) => COMPANY_ENTITY[s])
-      .map((s) => ({ entityCode: COMPANY_ENTITY[s], companySlug: s, loadedAt: freshness.get(COMPANY_ENTITY[s]) ?? null })),
+      .map((s) => ({ entityCode: COMPANY_ENTITY[s], companySlug: s, loadedAt: freshness.get(COMPANY_ENTITY[s])?.loadedAt ?? null, bankAt: freshness.get(COMPANY_ENTITY[s])?.bankAt ?? null })),
   };
 }
 
@@ -441,18 +627,20 @@ const ymd = (v: unknown) => {
 /**
  * 계산서 한 장을 세금계산서 모양으로. raw_data 는 통째로 내보내지 않고 칸을 골라 담는다
  * (matchedTransactions·mappedAmount 같은 ERP 내부 값이 섞여 있다).
- * 권한: 이 비용의 법인이 allowedSlugs 안이고, 계산서가 그 법인의 매입 계산서일 때만.
+ * 권한: 계산서를 받은 법인이 allowedSlugs 안일 때만(입금요청을 함께 주면 그 법인이어야 한다).
  * 클로브 형태는 세 가지다 — mcp(공급자·품목까지), 옛 평면(설명 한 줄), raw_data 없음(칸 값만).
  */
-export async function getInvoiceDetail(expenseId: string, invoiceId: number, allowedSlugs: string[]): Promise<InvoiceDetail> {
-  const er = await db.execute<{ slug: string; company_name: string }>(sql`
-    SELECT c.slug, c.name AS company_name
-      FROM expenseone.expenses e JOIN expenseone.companies c ON c.id = e.company_id
-     WHERE e.id = ${expenseId}::uuid AND e.type = 'DEPOSIT_REQUEST' AND e.status = 'APPROVED'`);
-  const e = [...er][0];
-  if (!e || !allowedSlugs.includes(e.slug) || !COMPANY_ENTITY[e.slug]) {
-    throw new AppError("FORBIDDEN", "이 계산서를 볼 권한이 없습니다.");
+export async function getInvoiceDetail(expenseId: string | null, invoiceId: number, allowedSlugs: string[]): Promise<InvoiceDetail> {
+  // 허용된 법인 안에서만 찾는다. 입금요청이 있으면 그 법인 하나로 좁힌다.
+  let slugs = allowedSlugs.filter((s) => COMPANY_ENTITY[s]);
+  if (expenseId) {
+    const er = await db.execute<{ slug: string }>(sql`
+      SELECT c.slug FROM expenseone.expenses e JOIN expenseone.companies c ON c.id = e.company_id
+       WHERE e.id = ${expenseId}::uuid AND e.type = 'DEPOSIT_REQUEST' AND e.status = 'APPROVED'`);
+    const slug = [...er][0]?.slug;
+    slugs = slugs.filter((s) => s === slug);
   }
+  if (slugs.length === 0) throw new AppError("FORBIDDEN", "이 계산서를 볼 권한이 없습니다.");
   const rows = await db.execute<{
     id: string; entity_code: string; issue_date: string; counterparty: string | null; biz_no: string | null;
     document_no: string | null; description: string | null; note: string | null; status: string;
@@ -465,7 +653,9 @@ export async function getInvoiceDetail(expenseId: string, invoiceId: number, all
      WHERE i.id = ${invoiceId}::bigint AND i.direction = 'purchase' AND i.source_kind = 'tax_invoice'`);
   const i = [...rows][0];
   if (!i) throw new AppError("NOT_FOUND", "계산서를 찾을 수 없습니다. ERP에서 지워졌을 수 있어요.");
-  if (i.entity_code !== COMPANY_ENTITY[e.slug]) throw new AppError("FORBIDDEN", "이 계산서를 볼 권한이 없습니다.");
+  const slug = slugs.find((s) => COMPANY_ENTITY[s] === i.entity_code);
+  if (!slug) throw new AppError("FORBIDDEN", "이 계산서를 볼 권한이 없습니다.");
+  const [e] = await db.select({ company_name: companies.name }).from(companies).where(eq(companies.slug, slug)).limit(1);
 
   const mcp = (i.raw && typeof i.raw.mcp === "object" && i.raw.mcp) ? (i.raw.mcp as Record<string, unknown>) : null;
   const flat = i.raw && !mcp ? i.raw : null;
@@ -497,7 +687,7 @@ export async function getInvoiceDetail(expenseId: string, invoiceId: number, all
       businessItem: str(mcp?.supplierBusinessItems),
     },
     buyer: {
-      companyName: str(mcp?.contractorCompanyName) ?? e.company_name,
+      companyName: str(mcp?.contractorCompanyName) ?? e?.company_name ?? null,
       bizNo: digits(str(mcp?.contractorRegNumber) ?? str(flat?.entity_biz_no)) || null,
       ceoName: str(mcp?.contractorName),
       businessType: str(mcp?.contractorBusinessTypes),
