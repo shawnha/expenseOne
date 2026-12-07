@@ -1,6 +1,7 @@
 import { db } from "@/lib/db";
 import { gowidCardMappings, gowidTransactions, companies } from "@/lib/db/schema";
-import { and, eq, inArray, sql } from "drizzle-orm";
+import { and, eq, inArray, isNull, sql } from "drizzle-orm";
+import { getGowidConfigs } from "@/lib/gowid/client";
 import { processStagedCardTransaction, upsertCardMapping } from "./gowid.service";
 
 // ---------------------------------------------------------------------------
@@ -34,15 +35,27 @@ export const ERP_CARD_SOURCES: Record<
   // 한아원코리아·리테일 — 롯데는 고위드, 우리카드는 여기서.
   korea: { entityId: 2, sources: ["codef_woori_card"] },
   retail: { entityId: 3, sources: ["codef_woori_card"] },
-  // 한아원파트너스 — 고위드 계정이 없다. 카드 전부 코데프로 받는다.
+  // 한아원파트너스 — 익스펜스원에 고위드 키가 없다. 카드 전부 ERP 로 받는다.
+  // 국민카드는 고위드 계정(2026-11-18~)이고 ERP 가 대신 수집한다: 지금은 `gowid_card`,
+  // ERP 가 'KB국민' 별칭을 반영하면 새 거래부터 `kb_card` 로 들어온다.
   partners: {
     entityId: 16,
-    sources: ["codef_woori_card", "codef_shinhan_card", "codef_lotte_card"],
+    sources: ["codef_woori_card", "codef_shinhan_card", "codef_lotte_card", "gowid_card", "kb_card"],
   },
 };
 
 /** 며칠치를 훑을지. 넉넉히 잡아도 (source, upstream id)로 중복이 걸린다. */
 const LOOKBACK_DAYS = 14;
+
+/**
+ * ERP 가 **고위드에서** 받아 온 소스. 그 법인의 고위드 키(GOWID_API_KEY_<SLUG>)를 익스펜스원에
+ * 직접 넣으면 같은 결제가 두 번 뜨므로, 키가 있는 법인은 여기서 이 소스를 건너뛴다.
+ */
+const ERP_GOWID_SOURCES = new Set(["gowid_card", "kb_card"]);
+
+/** 고위드 소스를 처음 켠 2026-12-07 이전 결제. 첫 결제(11-18)부터 넣되 지난 결제 알림은 보내지 않는다. */
+const ERP_GOWID_START = "2026-11-18";
+const ERP_GOWID_QUIET_BEFORE = "2026-12-08";
 
 interface ErpCardRow {
   id: string;
@@ -69,6 +82,8 @@ const ISSUER_LABEL: Record<string, string> = {
   shinhan: "신한",
   lotte: "롯데",
   kb: "국민",
+  // ERP 의 고위드 기본값 — 발급사를 못 알아본 것인데 지금은 파트너스 'KB국민' 뿐이다.
+  gowid: "국민",
   kookmin: "국민",
   hana: "하나",
   hyundai: "현대",
@@ -126,9 +141,17 @@ export async function syncErpCardTransactions(): Promise<{
   let autoClassified = 0;
   const unmappedCards = new Set<string>();
 
+  const directGowid = new Set(getGowidConfigs().map((c) => c.companySlug));
+  // 첫 동기화가 며칠 늦어도 첫 결제부터 들어오게, 고위드 소스만 30일을 훑는다.
+  const gowidSources = [...ERP_GOWID_SOURCES];
+
   for (const [slug, cfg] of Object.entries(ERP_CARD_SOURCES)) {
     const companyId = slugToId.get(slug);
     if (!companyId) continue;
+    const sources = directGowid.has(slug)
+      ? cfg.sources.filter((t) => !ERP_GOWID_SOURCES.has(t))
+      : cfg.sources;
+    if (sources.length === 0) continue;
 
     // ERP 스키마를 직접 읽는다. 취소·중복 건은 제외한다.
     const result = await db.execute(sql`
@@ -136,10 +159,14 @@ export async function syncErpCardTransactions(): Promise<{
              card_number, source_type, time
       FROM hanahone_erp.transactions
       WHERE entity_id = ${cfg.entityId}
-        AND source_type IN (${sql.join(cfg.sources.map((t) => sql`${t}`), sql`, `)})
+        AND source_type IN (${sql.join(sources.map((t) => sql`${t}`), sql`, `)})
         AND is_cancel = false
         AND is_duplicate = false
-        AND date >= (CURRENT_DATE - ${LOOKBACK_DAYS}::int)
+        AND (
+          date >= (CURRENT_DATE - ${LOOKBACK_DAYS}::int)
+          OR (source_type IN (${sql.join(gowidSources.map((t) => sql`${t}`), sql`, `)})
+              AND date >= GREATEST(${ERP_GOWID_START}::date, CURRENT_DATE - 30))
+        )
       ORDER BY date DESC, id DESC
     `);
     const rows = Array.from(result as Iterable<ErpCardRow>);
@@ -175,6 +202,7 @@ export async function syncErpCardTransactions(): Promise<{
 
       const lastFour = lastFourOf(row.card_number);
       if (!lastFour) continue; // 카드번호가 없으면 누구 것인지 알 수 없다
+      const isErpGowid = ERP_GOWID_SOURCES.has(row.source_type);
 
       // 금액은 소수점을 가질 수 있다(numeric). 원 단위 정수로 맞춘다.
       const amountKRW = Math.round(Math.abs(Number(row.amount)));
@@ -195,6 +223,14 @@ export async function syncErpCardTransactions(): Promise<{
           companyId,
         });
         if (created) byLastFour.set(lastFour, created);
+      } else if (isErpGowid && !mapping.issuer) {
+        // 직원이 먼저 등록한 카드는 발급사가 비어 「미분류」에 남는다.
+        const issuer = issuerFromSource(row.source_type);
+        await db
+          .update(gowidCardMappings)
+          .set({ issuer, updatedAt: new Date() })
+          .where(and(eq(gowidCardMappings.id, mapping.id), isNull(gowidCardMappings.issuer)));
+        byLastFour.set(lastFour, { ...mapping, issuer });
       }
 
       const [inserted] = await db
@@ -229,6 +265,7 @@ export async function syncErpCardTransactions(): Promise<{
         storeName: row.counterparty,
         transactionDate: row.date,
         cardLastFour: lastFour,
+        quiet: isErpGowid && row.date < ERP_GOWID_QUIET_BEFORE,
       });
       if (outcome === "auto-classified") autoClassified++;
       else if (outcome === "notified") notified++;
