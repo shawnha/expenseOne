@@ -842,6 +842,62 @@ export async function getPendingRemainingPayments(company?: string) {
   });
 }
 
+/**
+ * 잔금이 남았는데 아직 아무도 후지급을 요청하지 않은 건 — 승인 대기 화면에 「남은 잔금」으로 보여 준다.
+ * 선금만 승인하고 나면 어디에도 안 보여 다 낸 것으로 착각한다(2026-12-08 오너 지적).
+ *
+ * ⚠️ 잔금을 새 입금요청으로 따로 올려 이미 낸 경우가 있다. 그대로 또 보내지 않도록
+ * 같은 법인에서 같은 계좌로 나중에 올라온 요청을 함께 돌려준다. 여기서 바로 승인하게 만들지 않는다.
+ */
+export async function getUnrequestedRemainingPayments(company?: string) {
+  const conditions = [
+    eq(expenses.type, "DEPOSIT_REQUEST"),
+    eq(expenses.status, "APPROVED"),
+    eq(expenses.isPrePaid, true),
+    lt(expenses.prePaidPercentage, 100),
+    eq(expenses.remainingPaymentRequested, false),
+    eq(expenses.remainingPaymentApproved, false),
+  ];
+  if (company) {
+    const { getCompanyBySlug } = await import("@/services/company.service");
+    const companyRow = await getCompanyBySlug(company);
+    if (companyRow) conditions.push(eq(expenses.companyId, companyRow.id));
+  }
+  const rows = await db
+    .select({
+      id: expenses.id,
+      title: expenses.title,
+      amount: expenses.amount,
+      amountOriginal: expenses.amountOriginal,
+      currency: expenses.currency,
+      isPrePaid: expenses.isPrePaid,
+      prePaidPercentage: expenses.prePaidPercentage,
+      prePaidFixedAmount: expensePrePaidAmounts.amount,
+      accountHolder: expenses.accountHolder,
+      transactionDate: expenses.transactionDate,
+      submitterName: users.name,
+      companyName: companies.name,
+      laterRequests: sql<{ id: string; title: string; amount: number }[] | null>`(
+        SELECT jsonb_agg(jsonb_build_object('id', o.id, 'title', o.title, 'amount', o.amount) ORDER BY o.created_at)
+          FROM expenseone.expenses o
+         WHERE o.id <> "expenses"."id" AND o.type = 'DEPOSIT_REQUEST' AND o.status IN ('SUBMITTED', 'APPROVED')
+           AND o.company_id = "expenses"."company_id" AND o.created_at > "expenses"."created_at"
+           AND regexp_replace(coalesce(o.account_number, ''), '[^0-9]', '', 'g') <> ''
+           AND regexp_replace(o.account_number, '[^0-9]', '', 'g') = regexp_replace("expenses"."account_number", '[^0-9]', '', 'g'))`,
+    })
+    .from(expenses)
+    .leftJoin(users, eq(expenses.submittedById, users.id))
+    .leftJoin(companies, eq(expenses.companyId, companies.id))
+    .leftJoin(expensePrePaidAmounts, eq(expensePrePaidAmounts.expenseId, expenses.id))
+    .where(and(...conditions))
+    .orderBy(asc(expenses.transactionDate));
+  return rows.flatMap((row) => {
+    const split = prePaidSplit(row);
+    if (!split || split.remainingAmount <= 0) return [];
+    return [{ ...row, prePaidAmount: split.prePaidAmount, remainingAmount: split.remainingAmount, laterRequests: row.laterRequests ?? [] }];
+  });
+}
+
 // ---------------------------------------------------------------------------
 // getFreelancerWithholdingSummary -- 사업소득(프리랜서 원천징수) 대상자 집계
 //   예금주(accountHolder)를 사업소득자로 보고 인별로 묶어 인원/건수/금액을 집계.

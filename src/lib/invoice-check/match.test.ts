@@ -135,3 +135,19 @@ describe("대조", () => {
     assert.equal(run([e], []).get(e.id)!.status, "UNMAPPED");
   });
 });
+
+describe("부분 선지급", () => {
+  const deposit = () => ex({ id: "dep", amount: 10_000_000, fullAmount: 20_000_000, date: "2026-11-06", accountHolder: "홍길동(예시식품)" });
+  it("선금 + 잔금 = 계산서 한 장 (합이 맞으면)", () => {
+    const rest = ex({ id: "rest", amount: 13_000_000, date: "2026-11-30", accountHolder: "홍길동(예시식품)" });
+    const r = run([deposit(), rest], [inv({ id: 1, total: 23_000_000, issueDate: "2026-11-30", counterparty: "예시식품" })]);
+    assert.equal(r.get("dep")!.status, "MATCHED");
+    assert.equal(r.get("rest")!.status, "MATCHED");
+    assert.equal(r.get("dep")!.basis, 10_000_000);
+  });
+  it("잔금 전에 총액으로 온 계산서도 맞음", () => {
+    const r = run([deposit()], [inv({ id: 1, total: 20_000_000, issueDate: "2026-11-30", counterparty: "예시식품" })]).get("dep")!;
+    assert.equal(r.status, "MATCHED");
+    assert.equal(r.basis, 20_000_000);
+  });
+});

@@ -6,8 +6,9 @@ import { Pagination } from "@/components/expenses/pagination";
 import { PendingSection, RestListHeading } from "@/components/expenses/pending-section";
 import { getCachedCurrentUser } from "@/lib/supabase/cached";
 import { expenseListPeriod } from "@/lib/expenses/list-period";
-import { getExpenses } from "@/services/expense.service";
+import { getExpenses, getUnrequestedRemainingPayments } from "@/services/expense.service";
 import { getBundleSummary } from "@/services/expense-bundle.service";
+import { RemainingBalanceSection } from "@/components/expenses/remaining-balance-section";
 import { BundleHeader } from "@/components/expenses/bundle-header";
 import { AdminCompanyFilter } from "@/components/admin/company-filter";
 import { expenseQuerySchema, type ExpenseQueryInput } from "@/lib/validations/expense";
@@ -63,7 +64,9 @@ async function getAdminExpensesData(searchParams: Record<string, string | string
     freelancer,
     prePaid,
   };
-  const [result, pendingResult] = await Promise.all([
+  // 남은 잔금은 법인 말고 다른 조건을 걸지 않은 첫 화면에
+  const showBalances = splitPending && page === 1 && !search && !category && !freelancer && !autoClassified && (!type || type === "DEPOSIT_REQUEST");
+  const [result, pendingResult, balances] = await Promise.all([
     getExpenses(
       {
         ...filters,
@@ -82,6 +85,7 @@ async function getAdminExpensesData(searchParams: Record<string, string | string
     splitPending && page === 1
       ? getExpenses({ ...filters, page: 1, limit: PENDING_LIMIT, pending: "only" }, user.id, user.role, false)
       : null,
+    showBalances ? getUnrequestedRemainingPayments(company) : [],
   ]);
 
   const toRow = (item: (typeof result.data)[number]) => ({
@@ -113,6 +117,7 @@ async function getAdminExpensesData(searchParams: Record<string, string | string
     expenses,
     meta: { page: result.meta.page, totalPages: result.meta.totalPages, total: result.meta.total },
     pending: pendingResult ? { expenses: pendingResult.data.map(toRow), total: pendingResult.meta.total } : null,
+    balances,
     splitPending,
     bundle,
     currentUserId: user.id,
@@ -121,7 +126,7 @@ async function getAdminExpensesData(searchParams: Record<string, string | string
 
 export default async function AdminExpensesPage({ searchParams }: AdminExpensesPageProps) {
   const resolvedParams = await searchParams;
-  const { expenses, meta, pending, splitPending, bundle: bundleId, currentUserId } = await getAdminExpensesData(resolvedParams);
+  const { expenses, meta, pending, balances, splitPending, bundle: bundleId, currentUserId } = await getAdminExpensesData(resolvedParams);
   const bundleSummary = bundleId ? await getBundleSummary(bundleId) : null;
   const hasPending = (pending?.expenses.length ?? 0) > 0;
 
@@ -157,8 +162,9 @@ export default async function AdminExpensesPage({ searchParams }: AdminExpensesP
       {pending && (
         <PendingSection expenses={pending.expenses} total={pending.total} isAdmin currentUserId={currentUserId} />
       )}
+      <RemainingBalanceSection items={balances} />
       {/* 2페이지부터는 위 칸이 없어도 아래 목록은 처리 대기를 뺀 것이라 머리를 그대로 단다. */}
-      {splitPending && (hasPending || meta.page > 1) && <RestListHeading />}
+      {splitPending && (hasPending || balances.length > 0 || meta.page > 1) && <RestListHeading />}
 
       {/* Table or empty state */}
       {expenses.length === 0 ? (

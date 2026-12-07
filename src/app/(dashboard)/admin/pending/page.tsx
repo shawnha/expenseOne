@@ -3,10 +3,11 @@ import { BellRing } from "lucide-react";
 import { redirect } from "next/navigation";
 import { Suspense } from "react";
 import { getCachedCurrentUser } from "@/lib/supabase/cached";
-import { getExpenses, getPendingRemainingPayments } from "@/services/expense.service";
+import { getExpenses, getPendingRemainingPayments, getUnrequestedRemainingPayments } from "@/services/expense.service";
 import { AdminCompanyFilter } from "@/components/admin/company-filter";
 import { ApproveRemainingButton } from "@/components/expenses/approve-remaining-button";
 import { formatExpenseAmount } from "@/lib/utils/expense-utils";
+import { RemainingBalanceSection } from "@/components/expenses/remaining-balance-section";
 import { PendingTable } from "./pending-table";
 import type { PendingExpense } from "./pending-table";
 
@@ -68,9 +69,10 @@ async function getPendingExpenses(company?: string): Promise<PendingExpense[]> {
 export default async function AdminPendingPage({ searchParams }: PendingPageProps) {
   const resolvedParams = await searchParams;
   const company = typeof resolvedParams.company === "string" ? resolvedParams.company : undefined;
-  const [expenses, remainingPayments] = await Promise.all([
+  const [expenses, remainingPayments, unrequested] = await Promise.all([
     getPendingExpenses(company),
     getPendingRemainingPayments(company),
+    getUnrequestedRemainingPayments(company),
   ]);
 
   return (
@@ -134,6 +136,8 @@ export default async function AdminPendingPage({ searchParams }: PendingPageProp
           </ul>
         </div>
       )}
+
+      <RemainingBalanceSection items={unrequested} />
 
       <div className="glass p-3 sm:p-4 lg:p-5 animate-fade-up-1">
         <div className="flex items-center gap-2 mb-4">

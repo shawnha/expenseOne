@@ -10,7 +10,7 @@ import type { CheckStatus } from "@/lib/invoice-check/match";
 import { InvoicePickerSheet } from "./invoice-picker-sheet";
 import { InvoiceSheet } from "./invoice-sheet";
 import { ViewersSheet } from "./viewers-sheet";
-import { fmtMd, paidFor, pillGhost, pillPrimary, signedWon, STATUS_STYLE, won } from "./invoice-parts";
+import { fmtMd, paidFor, PaymentBadge, pillGhost, pillPrimary, signedWon, STATUS_STYLE, won } from "./invoice-parts";
 
 function shiftMonth(month: string, delta: number) {
   const [y, m] = month.split("-").map(Number);
@@ -27,16 +27,22 @@ function kstShort(iso: string) {
   return `${g("month")}.${g("day")} ${hh}:${g("minute")}`;
 }
 
-type Filter = "attention" | "MISSING" | "DIFF" | "REVIEW" | "OK" | "NOT_NEEDED" | "UNMAPPED" | "all";
+type Filter = "attention" | "MISSING" | "DIFF" | "REVIEW" | "OK" | "NOT_NEEDED" | "NO_REQUEST" | "UNPAID" | "UNMAPPED" | "all";
 
 const STATUS_ORDER: Record<CheckStatus, number> = {
-  MISSING: 0, DIFF: 1, REVIEW: 2, MATCHED: 3, LINKED: 4, NOT_NEEDED: 5, UNMAPPED: 6,
+  MISSING: 0, DIFF: 1, REVIEW: 2, PENDING: 3, NO_REQUEST: 4, MATCHED: 5, LINKED: 6, NOT_NEEDED: 7, UNMAPPED: 8,
 };
 
 const isAttention = (s: CheckStatus) => s === "MISSING" || s === "DIFF" || s === "REVIEW";
 
-function matchesFilter(s: CheckStatus, f: Filter) {
+/** 아직 다 보내지 않았거나 확인이 필요한 건 */
+const isUnpaid = (r: InvoiceCheckRow) => r.payment.state === "UNPAID" || r.payment.state === "PARTIAL" || r.payment.state === "LIKELY";
+
+function matchesFilter(r: InvoiceCheckRow, f: Filter) {
+  const s = r.status;
   switch (f) {
+    case "UNPAID": return isUnpaid(r);
+    case "NO_REQUEST": return r.kind === "INVOICE";
     case "all": return true;
     case "attention": return isAttention(s);
     case "OK": return s === "MATCHED" || s === "LINKED";
@@ -46,11 +52,12 @@ function matchesFilter(s: CheckStatus, f: Filter) {
 
 interface Company { slug: string; label: string }
 
-const GRID = "lg:grid-cols-[2.75rem_minmax(0,1.25fr)_6rem_6rem_minmax(0,1.3fr)_6.5rem]";
+const GRID = "lg:grid-cols-[2.75rem_minmax(0,1.25fr)_6rem_6rem_minmax(0,1.2fr)_6.5rem_5.5rem]";
 
 /** 입금액과 계산서 합계를 나란히 — 같으면 초록 체크, 다르면 주황 */
 function Money({ row, invTotal, className = "" }: { row: InvoiceCheckRow; invTotal: number; className?: string }) {
   if (row.invoices.length === 0) return <span className={`text-[var(--apple-secondary-label)] ${className}`}>-</span>;
+  if (row.kind === "INVOICE") return <span className={`tabular-nums text-[var(--apple-label)] ${className}`}>{won(invTotal)}</span>;
   const same = invTotal === paidFor(row);
   return (
     <span className={`inline-flex items-center gap-1 tabular-nums ${same ? "text-[var(--apple-green)]" : "text-[var(--apple-orange)]"} ${className}`}>
@@ -65,7 +72,7 @@ function ReviewRow({ row, onOpen, isAdmin }: { row: InvoiceCheckRow; onOpen: () 
   const invTotal = row.invoices.reduce((a, i) => a + i.total, 0);
   // 나눠 낸 건은 함께 쓰는 입금요청까지 더한 합과 견준다(한 장 = 여러 건 합).
   const delta = invTotal - paidFor(row);
-  const showDelta = row.invoices.length > 0 && delta !== 0;
+  const showDelta = row.kind === "REQUEST" && row.invoices.length > 0 && delta !== 0;
   const multi = row.invoices.length > 1;
   const nameCls = row.status === "REVIEW" ? "font-semibold text-[var(--apple-blue)]" : "text-[var(--apple-label)]";
   const shown = row.invoices.slice(0, 3);
@@ -74,7 +81,7 @@ function ReviewRow({ row, onOpen, isAdmin }: { row: InvoiceCheckRow; onOpen: () 
     <span className="ml-1.5 inline-flex h-4 items-center rounded-full bg-[var(--apple-tertiary-system-fill)] px-1.5 align-middle text-[10px] font-medium text-[var(--apple-secondary-label)]">계획</span>
   );
   // 초대받은 사람은 남의 비용 상세를 못 연다 — 글자로만 보이고 누르면 계산서 시트가 열린다.
-  const titleLink = isAdmin ? (
+  const titleLink = isAdmin && row.expenseId ? (
     <Link href={`/expenses/${row.expenseId}`} className="pointer-events-auto relative z-10 block max-w-full truncate text-[14px] font-medium text-[var(--apple-label)] hover:underline">
       {row.title}{planBadge}
     </Link>
@@ -83,7 +90,7 @@ function ReviewRow({ row, onOpen, isAdmin }: { row: InvoiceCheckRow; onOpen: () 
   );
   const holder = (
     <p className="truncate text-[12px] text-[var(--apple-secondary-label)]">
-      {[row.accountHolder && `받는 분 ${row.accountHolder}`, row.status === "MISSING" && row.personalHint && "개인 계좌일 수 있어요"].filter(Boolean).join(" · ") || row.submitterName || ""}
+      {[row.kind === "INVOICE" && "계산서만 도착", row.accountHolder && `받는 분 ${row.accountHolder}`, row.status === "MISSING" && row.personalHint && "개인 계좌일 수 있어요"].filter(Boolean).join(" · ") || row.submitterName || ""}
     </p>
   );
 
@@ -101,7 +108,8 @@ function ReviewRow({ row, onOpen, isAdmin }: { row: InvoiceCheckRow; onOpen: () 
         </div>
         <p className="flex flex-wrap items-center gap-x-2 text-[12px] tabular-nums text-[var(--apple-secondary-label)]">
           <span>{fmtMd(row.date)}</span>
-          <span>입금 <span className="font-medium text-[var(--apple-label)]">{won(row.amount)}</span></span>
+          {row.amount > 0 && <span>요청 <span className="font-medium text-[var(--apple-label)]">{won(row.amount)}</span></span>}
+          <PaymentBadge row={row} />
           {row.invoices.length > 0 && (
             <span>계산서{multi ? ` ${row.invoices.length}장` : ""} <Money row={row} invTotal={invTotal} className="font-medium" /></span>
           )}
@@ -124,7 +132,10 @@ function ReviewRow({ row, onOpen, isAdmin }: { row: InvoiceCheckRow; onOpen: () 
         <p className="text-[12px] tabular-nums text-[var(--apple-secondary-label)]">{fmtMd(row.date)}</p>
         <div className="min-w-0">{titleLink}{holder}</div>
         <div className="text-right tabular-nums">
-          <p className="text-[13px] font-medium text-[var(--apple-label)]">{won(row.amount)}</p>
+          <p className="text-[13px] font-medium text-[var(--apple-label)]">{row.amount > 0 ? won(row.amount) : "-"}</p>
+          {row.fullAmount != null && row.fullAmount !== row.amount && (
+            <p className="text-[11px] text-[var(--apple-secondary-label)]">총 {won(row.fullAmount)} 중 선금</p>
+          )}
           {row.sharedWith.length > 0 && (
             <p className="text-[11px] text-[var(--apple-secondary-label)]" title="이 계산서 한 장을 여러 입금요청이 나눠 냈어요">
               {row.sharedWith.length + 1}건 합 {won(paidFor(row))}
@@ -152,6 +163,7 @@ function ReviewRow({ row, onOpen, isAdmin }: { row: InvoiceCheckRow; onOpen: () 
             </>
           )}
         </div>
+        <PaymentBadge row={row} />
         <div className="text-right">
           <span className={`inline-flex items-center gap-1 text-[12px] font-medium ${st.text}`}>
             <span className={`size-1.5 rounded-full ${st.dot}`} />{st.label}
@@ -186,7 +198,7 @@ export function InvoiceCheckClient({ month, company, isAdmin, companies }: {
     if (!opts?.silent) { setLoading(true); setView(null); }
     setError(false);
     try {
-      const res = await fetch(`/api/invoice-check?${new URLSearchParams({ month })}`, { cache: "no-store" });
+      const res = await fetch(`/api/invoice-check?${new URLSearchParams({ month, v: "2" })}`, { cache: "no-store" });
       if (!res.ok) throw new Error("load failed");
       const json = (await res.json()) as { data: InvoiceCheckView };
       if (seq !== reqSeq.current) return;
@@ -202,7 +214,8 @@ export function InvoiceCheckClient({ month, company, isAdmin, companies }: {
 
   useEffect(() => { void load(); }, [load]);
 
-  async function post(body: Record<string, unknown>, expenseId: string, okMsg: string) {
+  async function post(body: Record<string, unknown>, expenseId: string | null, okMsg: string) {
+    if (!expenseId) return false;
     setBusyId(expenseId);
     try {
       const res = await fetch("/api/admin/invoice-check", {
@@ -235,18 +248,20 @@ export function InvoiceCheckClient({ month, company, isAdmin, companies }: {
   }, [allRows]);
 
   const counts = useMemo(() => {
-    const c = { MISSING: 0, DIFF: 0, REVIEW: 0, OK: 0, NOT_NEEDED: 0, UNMAPPED: 0, all: 0 };
+    const c = { MISSING: 0, DIFF: 0, REVIEW: 0, OK: 0, NOT_NEEDED: 0, UNMAPPED: 0, NO_REQUEST: 0, UNPAID: 0, all: 0 };
     for (const r of tabRows) {
       c.all++;
-      if (r.status === "MATCHED" || r.status === "LINKED") c.OK++;
-      else c[r.status]++;
+      if (isUnpaid(r)) c.UNPAID++;
+      if (r.kind === "INVOICE") c.NO_REQUEST++;
+      else if (r.status === "MATCHED" || r.status === "LINKED") c.OK++;
+      else if (r.status !== "PENDING") c[r.status]++;
     }
     return c;
   }, [tabRows]);
 
   const groups = useMemo(() => {
     const rows = tabRows
-      .filter((r) => matchesFilter(r.status, filter))
+      .filter((r) => matchesFilter(r, filter))
       .sort((a, b) => STATUS_ORDER[a.status] - STATUS_ORDER[b.status] || a.date.localeCompare(b.date));
     const order = companies.map((c) => c.slug);
     const by = new Map<string, InvoiceCheckRow[]>();
@@ -257,7 +272,7 @@ export function InvoiceCheckClient({ month, company, isAdmin, companies }: {
   }, [tabRows, filter, companies]);
   const rowCount = groups.reduce((a, g) => a + g.rows.length, 0);
 
-  const detailRow = detailId ? allRows.find((r) => r.expenseId === detailId) ?? null : null;
+  const detailRow = detailId ? allRows.find((r) => r.key === detailId) ?? null : null;
 
   const [y, m] = month.split("-").map(Number);
   const href = (mo: string, co: string) => {
@@ -272,9 +287,11 @@ export function InvoiceCheckClient({ month, company, isAdmin, companies }: {
 
   const chips: { key: Filter; label: string; count: number }[] = [
     { key: "attention", label: "확인할 건", count: counts.MISSING + counts.DIFF + counts.REVIEW },
-    { key: "MISSING", label: "아직 없음", count: counts.MISSING },
+    { key: "MISSING", label: "계산서 안 옴", count: counts.MISSING },
     { key: "DIFF", label: "금액 다름", count: counts.DIFF },
     { key: "REVIEW", label: "확인 필요", count: counts.REVIEW },
+    { key: "UNPAID", label: "입금 기록 없음", count: counts.UNPAID },
+    { key: "NO_REQUEST", label: "계산서만 있음", count: counts.NO_REQUEST },
     { key: "OK", label: "맞음", count: counts.OK },
     { key: "NOT_NEEDED", label: "계산서 없음", count: counts.NOT_NEEDED },
     { key: "UNMAPPED", label: "대조 불가", count: counts.UNMAPPED },
@@ -294,8 +311,8 @@ export function InvoiceCheckClient({ month, company, isAdmin, companies }: {
           <h1 className="text-xl font-bold tracking-[-0.02em] text-[var(--apple-label)] sm:text-2xl">계산서 대조</h1>
           <p className="mt-1 text-[13px] text-[var(--apple-secondary-label)]">
             {isAdmin
-              ? "승인된 입금요청마다 홈택스 매입 세금계산서(ERP가 하루 4번 모음)를 찾아 붙여요. 원천징수 건은 빼요."
-              : "초대받은 법인의 입금요청과 매입 세금계산서만 볼 수 있어요. 고치기는 관리자만 해요."}
+              ? "이 달 입금요청과 홈택스에 온 매입 세금계산서를 모두 보여 주고, 은행 출금 기록으로 입금 여부를 확인해요. 원천징수 건은 빼요."
+              : "초대받은 법인의 매입 세금계산서와 입금 여부를 볼 수 있어요. 고치기는 관리자만 해요."}
           </p>
         </div>
         {isAdmin && (
@@ -334,12 +351,11 @@ export function InvoiceCheckClient({ month, company, isAdmin, companies }: {
 
       {view && (
         <p className="flex flex-wrap items-center gap-x-1.5 gap-y-1 text-[12px] text-[var(--apple-secondary-label)]">
-          {/* 적재 실행 시각이 아니라 마지막으로 새 계산서가 들어온 시각이다(계산서가 없는 날은 그대로). */}
-          <span>마지막으로 들어온 계산서:</span>
+          <span>마지막 확인:</span>
           {freshness.map((f, i) => (
             <span key={f.entityCode} className="inline-flex items-center gap-1 tabular-nums">
               {i > 0 && <span aria-hidden="true">·</span>}
-              <span>{companies.find((c) => c.slug === f.companySlug)?.label ?? f.entityCode} {f.loadedAt ? kstShort(f.loadedAt) : "기록 없음"}</span>
+              <span>{companies.find((c) => c.slug === f.companySlug)?.label ?? f.entityCode} 계산서 {f.loadedAt ? kstShort(f.loadedAt) : "기록 없음"}, 은행 {f.bankAt ? kstShort(f.bankAt) : "기록 없음"}</span>
             </span>
           ))}
         </p>
@@ -390,8 +406,8 @@ export function InvoiceCheckClient({ month, company, isAdmin, companies }: {
       {view && rowCount > 0 && (
         <div className="overflow-hidden rounded-2xl border border-[var(--apple-separator)] bg-[var(--bg-content,transparent)]">
           <div className={`hidden gap-x-3 border-b border-[var(--apple-separator)] bg-[var(--apple-tertiary-system-fill)]/50 px-4 py-1.5 text-[11px] font-medium text-[var(--apple-secondary-label)] lg:grid ${GRID}`}>
-            <span>입금일</span><span>입금요청</span><span className="text-right">입금액</span><span className="text-right">계산서 합계</span>
-            <span>계산서 (상대방 · 작성일자 · 승인번호)</span><span className="text-right">상태</span>
+            <span>날짜</span><span>입금요청</span><span className="text-right">요청 금액</span><span className="text-right">계산서 합계</span>
+            <span>계산서 (상대방 · 작성일자 · 승인번호)</span><span>입금 여부</span><span className="text-right">상태</span>
           </div>
           {groups.map((g) => (
             <section key={g.slug} aria-label={g.label}>
@@ -401,7 +417,7 @@ export function InvoiceCheckClient({ month, company, isAdmin, companies }: {
                 </h2>
               )}
               <ul className="divide-y divide-[var(--apple-separator)] [&:not(:last-child)]:border-b [&:not(:last-child)]:border-[var(--apple-separator)]">
-                {g.rows.map((r) => <ReviewRow key={r.expenseId} row={r} isAdmin={isAdmin} onOpen={() => setDetailId(r.expenseId)} />)}
+                {g.rows.map((r) => <ReviewRow key={r.key} row={r} isAdmin={isAdmin} onOpen={() => setDetailId(r.key)} />)}
               </ul>
             </section>
           ))}
