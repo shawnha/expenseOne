@@ -1,5 +1,5 @@
 import { db } from "@/lib/db";
-import { gowidCardMappings, gowidTransactions, companies } from "@/lib/db/schema";
+import { gowidCardMappings, gowidTransactions, companies, users } from "@/lib/db/schema";
 import { and, eq, inArray, isNull, sql } from "drizzle-orm";
 import { getGowidConfigs } from "@/lib/gowid/client";
 import { processStagedCardTransaction, upsertCardMapping } from "./gowid.service";
@@ -56,6 +56,137 @@ const ERP_GOWID_SOURCES = new Set(["gowid_card", "kb_card"]);
 /** 고위드 소스를 처음 켠 2026-12-07 이전 결제. 첫 결제(11-18)부터 넣되 지난 결제 알림은 보내지 않는다. */
 const ERP_GOWID_START = "2026-11-18";
 const ERP_GOWID_QUIET_BEFORE = "2026-12-08";
+
+/**
+ * 코데프·고위드 수집에 **빠진 카드**를 ERP 의 클로브 승인내역(`card_approvals`)으로 메울 법인.
+ * 파트너스 우리카드 기명(노상근 7047)이 코데프 카드 목록에 없어서 2026-12-07 에 더했다.
+ * 코리아·리테일은 넣지 말 것 — 클로브가 롯데 끝 4자리를 다르게 준다(0587 → 5587).
+ */
+const CLOBE_FALLBACK_SLUGS = new Set(["partners"]);
+const CLOBE_LOOKBACK_DAYS = 40;
+const CLOBE_ISSUER: Record<string, string> = { "7047": "우리" };
+
+/** 클로브로 들여오기 시작한 카드. 나중에 코데프에 잡혀도 계속 클로브로만 받는다(같은 결제가 두 번 뜨지 않게). */
+async function loadClobeCards(entityId: number): Promise<Set<string>> {
+  const r = await db.execute<{ l: string }>(sql`
+    SELECT DISTINCT right(a.card_no, 4) AS l
+      FROM hanahone_erp.card_approvals a
+      JOIN expenseone.gowid_transactions g
+        ON g.source = 'clobe' AND g.gowid_expense_id = a.approval_id
+     WHERE a.entity_id = ${entityId}`);
+  return new Set([...r].map((x) => x.l));
+}
+
+interface ClobeRow {
+  approval_id: string;
+  l: string;
+  date: string;
+  time: string;
+  amount: string;
+  store: string | null;
+  holder: string | null;
+}
+
+async function syncClobeFallback(slug: string, companyId: string, entityId: number, sources: string[]) {
+  const out = { scanned: 0, staged: 0, notified: 0, autoClassified: 0, unmapped: [] as string[] };
+  const owned = [...(await loadClobeCards(entityId))];
+  const ownedSql = owned.length
+    ? sql`right(a.card_no, 4) IN (${sql.join(owned.map((l) => sql`${l}`), sql`, `)})`
+    : sql`false`;
+  const rows = [...(await db.execute<ClobeRow & Record<string, unknown>>(sql`
+    SELECT a.approval_id::text AS approval_id, right(a.card_no, 4) AS l,
+           (a.used_at AT TIME ZONE 'Asia/Seoul')::date::text AS date,
+           to_char(a.used_at AT TIME ZONE 'Asia/Seoul', 'HH24MISS') AS time,
+           a.used_amount_krw::text AS amount, a.member_store_name AS store, a.user_names AS holder
+      FROM hanahone_erp.card_approvals a
+     WHERE a.entity_id = ${entityId}
+       AND a.cancel_type = 'NONE' AND a.used_amount_krw > 0
+       AND right(a.card_no, 4) ~ '^[0-9]{4}$'
+       AND a.used_at >= now() - make_interval(days => ${CLOBE_LOOKBACK_DAYS}::int)
+       AND (${ownedSql} OR NOT EXISTS (
+         SELECT 1 FROM hanahone_erp.transactions t
+          WHERE t.entity_id = a.entity_id
+            AND t.source_type IN (${sql.join(sources.map((t) => sql`${t}`), sql`, `)})
+            AND right(regexp_replace(t.card_number, '[^0-9]', '', 'g'), 4) = right(a.card_no, 4)))
+       AND NOT EXISTS (
+         SELECT 1 FROM expenseone.gowid_transactions g
+          WHERE g.source = 'clobe' AND g.gowid_expense_id = a.approval_id)
+     ORDER BY a.used_at`))];
+  out.scanned = rows.length;
+  if (rows.length === 0) return out;
+
+  const mappings = await db
+    .select()
+    .from(gowidCardMappings)
+    .where(and(eq(gowidCardMappings.companyId, companyId), eq(gowidCardMappings.isActive, true)));
+  const byLastFour = new Map(mappings.map((m) => [m.cardLastFour, m]));
+
+  for (const row of rows) {
+    const upstreamId = toUpstreamId(row.approval_id);
+    const amountKRW = Math.round(Number(row.amount));
+    if (upstreamId === null || !Number.isFinite(amountKRW) || amountKRW <= 0) continue;
+
+    let mapping = byLastFour.get(row.l);
+    if (!mapping) {
+      // 고위드 자동 발견과 같은 규칙: 명의가 직원 이름과 정확히 같고 한 명뿐일 때만 주인을 붙인다.
+      const same = row.holder
+        ? await db
+            .select({ id: users.id })
+            .from(users)
+            .where(and(eq(users.name, row.holder.trim()), eq(users.isActive, true)))
+            .limit(2)
+        : [];
+      const created = await upsertCardMapping({
+        cardLastFour: row.l,
+        cardAlias: row.holder?.trim() || null,
+        issuer: CLOBE_ISSUER[row.l] ?? null,
+        userId: same.length === 1 ? same[0].id : null,
+        companyId,
+      });
+      if (created) byLastFour.set(row.l, created);
+      mapping = created;
+      if (!created?.userId) out.unmapped.push(row.l);
+    }
+
+    const [inserted] = await db
+      .insert(gowidTransactions)
+      .values({
+        source: "clobe",
+        gowidExpenseId: upstreamId,
+        userId: mapping?.userId ?? null,
+        cardLastFour: row.l,
+        cardAlias: mapping?.cardAlias ?? null,
+        expenseDate: row.date.replaceAll("-", ""),
+        expenseTime: row.time,
+        amount: amountKRW,
+        currency: "KRW",
+        storeName: row.store,
+        storeAddress: null,
+        status: "pending",
+      })
+      .onConflictDoNothing()
+      .returning();
+    if (!inserted) continue;
+    out.staged++;
+    if (!mapping?.userId) continue;
+
+    const outcome = await processStagedCardTransaction({
+      stagedTxId: inserted.id,
+      userId: mapping.userId,
+      companyId,
+      companySlug: slug,
+      amountKRW,
+      currency: "KRW",
+      storeName: row.store,
+      transactionDate: row.date,
+      cardLastFour: row.l,
+      quiet: row.date < ERP_GOWID_QUIET_BEFORE,
+    });
+    if (outcome === "auto-classified") out.autoClassified++;
+    else if (outcome === "notified") out.notified++;
+  }
+  return out;
+}
 
 interface ErpCardRow {
   id: string;
@@ -153,6 +284,24 @@ export async function syncErpCardTransactions(): Promise<{
       : cfg.sources;
     if (sources.length === 0) continue;
 
+    const useClobe = CLOBE_FALLBACK_SLUGS.has(slug);
+    let clobeCards = new Set<string>();
+    if (useClobe) {
+      // 여기서 실패해도 코데프 동기화는 그대로 돈다.
+      try {
+        const c = await syncClobeFallback(slug, companyId, cfg.entityId, sources);
+        scanned += c.scanned;
+        staged += c.staged;
+        notified += c.notified;
+        autoClassified += c.autoClassified;
+        c.unmapped.forEach((l) => unmappedCards.add(l));
+      } catch (err) {
+        console.error("[erp-card] 클로브 카드 동기화 실패:", err);
+        skipped.push(`${slug} 클로브 실패`);
+      }
+      clobeCards = await loadClobeCards(cfg.entityId);
+    }
+
     // ERP 스키마를 직접 읽는다. 취소·중복 건은 제외한다.
     const result = await db.execute(sql`
       SELECT id, date::text AS date, amount::text AS amount, counterparty,
@@ -202,6 +351,7 @@ export async function syncErpCardTransactions(): Promise<{
 
       const lastFour = lastFourOf(row.card_number);
       if (!lastFour) continue; // 카드번호가 없으면 누구 것인지 알 수 없다
+      if (clobeCards.has(lastFour)) continue; // 클로브로 받는 카드
       const isErpGowid = ERP_GOWID_SOURCES.has(row.source_type);
 
       // 금액은 소수점을 가질 수 있다(numeric). 원 단위 정수로 맞춘다.

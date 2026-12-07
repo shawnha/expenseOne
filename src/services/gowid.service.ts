@@ -238,7 +238,7 @@ export async function processStagedCardTransaction(opts: {
   /** yyyy-mm-dd */
   transactionDate: string;
   cardLastFour: string;
-  /** 지난 결제를 한꺼번에 들여올 때 — 처리는 같고 알림·푸시만 보내지 않는다. */
+  /** 지난 결제를 한꺼번에 들여올 때 — 중복 판정만 하고 식비 자동 등록·알림·푸시는 하지 않는다. */
   quiet?: boolean;
 }): Promise<CardTxOutcome | "staged"> {
   const {
@@ -278,6 +278,9 @@ export async function processStagedCardTransaction(opts: {
       .where(eq(gowidTransactions.id, stagedTxId));
     return "consumed";
   }
+
+  // 지난 결제는 여기까지(중복 판정만). 이미 다른 카드 번호로 올린 식비를 또 자동 등록하지 않는다.
+  if (quiet) return "staged";
 
   // 식비 자동분류 — FinanceOne 룰로 식비면 APPROVED 비용을 자동 생성한다.
   if (companyId) {
@@ -320,7 +323,7 @@ export async function processStagedCardTransaction(opts: {
       // 등록 요청이 아니라 **확인 알림**이라 문구가 다르고, 푸시는 보내지 않는다 —
       // 한 사람당 월 18건까지 나와 OS 알림으로는 과하다. 인앱 알림이 들어가면
       // Realtime 토스트(팝업)도 함께 뜬다.
-      if (autoExp && !quiet) {
+      if (autoExp) {
         await createNotification({
           recipientId: userId,
           type: "GOWID_NEW_TRANSACTION",
@@ -336,8 +339,6 @@ export async function processStagedCardTransaction(opts: {
       return "auto-classified";
     }
   }
-
-  if (quiet) return "staged";
 
   // 일반 알림 — 사용자가 직접 등록해야 하는 건.
   const amountStr = amountKRW.toLocaleString();
