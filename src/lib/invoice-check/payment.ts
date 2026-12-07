@@ -19,6 +19,8 @@ export interface BankOut {
   counterparty: string | null;
   /** ERP 가 이어 둔 익스펜스원 비용 */
   expenseId: string | null;
+  /** 카드 결제 — 이체 수수료가 없으니 금액이 똑같아야 한다 */
+  card?: boolean;
 }
 
 export interface PayTarget {
@@ -55,7 +57,7 @@ const BANK_PREFIX = /^(국민|기업|신한|하나|우리|농협|카카|카뱅|�
 const dayNum = (d: string) => Math.round(Date.parse(`${d}T00:00:00Z`) / 86_400_000);
 const gap = (a: string, b: string) => Math.abs(dayNum(a) - dayNum(b));
 const sum = (xs: number[]) => xs.reduce((a, b) => a + b, 0);
-const amountOk = (out: number, want: number) => out >= want && out - want <= MAX_FEE;
+const amountOk = (o: BankOut, want: number) => o.amount >= want && o.amount - want <= (o.card ? 0 : MAX_FEE);
 
 /** 통장에 찍힌 이름(앞에 은행 이름, 뒤가 잘림)과 받는 사람이 같은지. */
 export function bankNameMatches(bank: string | null, name: string | null): boolean {
@@ -94,7 +96,7 @@ export function matchPayments(targets: PayTarget[], outs: BankOut[]): Map<string
   // 2) 받는 사람 + 금액. 날짜가 가장 가까운 짝부터(매달 같은 금액을 보내는 거래처)
   const pairs = open()
     .filter((t) => !part.has(t.key))
-    .flatMap((t) => pool.filter((o) => near(t, o) && amountOk(o.amount, sum(t.parts)) && named(t, o))
+    .flatMap((t) => pool.filter((o) => near(t, o) && amountOk(o, sum(t.parts)) && named(t, o))
       .map((o) => ({ t, o, g: gap(o.date, t.refDate), fee: o.amount - sum(t.parts) })))
     .sort((a, b) => a.g - b.g || a.fee - b.fee || a.t.key.localeCompare(b.t.key) || a.o.id.localeCompare(b.o.id));
   for (const { t, o } of pairs) {
@@ -108,11 +110,11 @@ export function matchPayments(targets: PayTarget[], outs: BankOut[]): Map<string
     const hits = [...(part.get(t.key) ?? [])];
     const left = [...t.parts];
     for (const h of hits) {
-      const i = left.findIndex((p) => amountOk(h.amount, p));
+      const i = left.findIndex((p) => amountOk(h, p));
       if (i >= 0) left.splice(i, 1);
     }
     for (const p of [...left]) {
-      const o = pool.filter((x) => near(t, x) && !hits.includes(x) && amountOk(x.amount, p) && named(t, x))
+      const o = pool.filter((x) => near(t, x) && !hits.includes(x) && amountOk(x, p) && named(t, x))
         .sort((a, b) => a.date.localeCompare(b.date) || a.id.localeCompare(b.id))[0];
       if (o) { hits.push(o); left.splice(left.indexOf(p), 1); }
     }
@@ -132,7 +134,7 @@ export function matchPayments(targets: PayTarget[], outs: BankOut[]): Map<string
     if (g.length < (g[0].batchNeedsName ? 2 : MIN_UNNAMED_BATCH)) continue;
     const want = sum(g.flatMap((t) => t.parts));
     const o = pool.filter((x) => near(g[0], x) && (g[0].batchNeedsName
-      ? amountOk(x.amount, want) && g.every((t) => named(t, x))
+      ? amountOk(x, want) && g.every((t) => named(t, x))
       : x.amount === want && gap(x.date, g[0].refDate) <= BATCH_DAYS))
       .sort((a, b) => gap(a.date, g[0].refDate) - gap(b.date, g[0].refDate))[0];
     if (o) for (const t of g) done(t, "PAID", [o], sum(t.parts));

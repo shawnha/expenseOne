@@ -287,7 +287,7 @@ export function InvoiceCheckClient({ month, company, isAdmin, companies }: {
 
   const chips: { key: Filter; label: string; count: number }[] = [
     { key: "attention", label: "확인할 건", count: counts.MISSING + counts.DIFF + counts.REVIEW },
-    { key: "MISSING", label: "아직 없음", count: counts.MISSING },
+    { key: "MISSING", label: "계산서 안 옴", count: counts.MISSING },
     { key: "DIFF", label: "금액 다름", count: counts.DIFF },
     { key: "REVIEW", label: "확인 필요", count: counts.REVIEW },
     { key: "UNPAID", label: "입금 기록 없음", count: counts.UNPAID },

@@ -5,7 +5,7 @@ import Link from "next/link";
 import { Check } from "lucide-react";
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import type { InvoiceCheckRow, InvoiceDetail } from "@/services/invoice-check.service";
-import { fmtBizNo, fmtDate, paidFor, PAYMENT_STYLE, PaymentBadge, pillGhost, pillPrimary, signedWon, STATUS_STYLE, won } from "./invoice-parts";
+import { fmtBizNo, fmtDate, paidFor, PaymentBadge, paymentStyle, pillGhost, pillPrimary, signedWon, STATUS_STYLE, won } from "./invoice-parts";
 
 type Loaded = { state: "loading" } | { state: "error"; message: string } | { state: "ok"; data: InvoiceDetail };
 
@@ -205,7 +205,7 @@ export function InvoiceSheet({ row, isAdmin, busy, onClose, onApprove, onPick, o
               <p className="mb-2 flex flex-wrap items-baseline gap-x-2 text-[12px] text-[var(--apple-secondary-label)]">
                 <PaymentBadge row={row} />
                 {row.payment.state === "PARTIAL" && row.payment.paid > 0 && <span className="tabular-nums">{won(row.payment.paid)} 보냄</span>}
-                <span>{PAYMENT_STYLE[row.payment.state].hint}</span>
+                <span>{paymentStyle(row).hint}</span>
               </p>
               {row.vatGap && <p className="mb-2 text-[12px] text-[var(--apple-orange)]">입금액이 공급가액과 같아요 — 부가세만큼 차이</p>}
               {row.status === "LINKED" && (

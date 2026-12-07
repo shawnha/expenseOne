@@ -255,18 +255,24 @@ async function loadFreshness(entityCodes: string[]) {
   return out;
 }
 
-/** 은행 출금만(카드·중복 빼고). */
-async function loadBankOuts(entityCodes: string[], from: string, to: string): Promise<BankOut[]> {
+const BANK_SOURCES = ["codef_woori_bank", "codef_shinhan_bank", "codef_ibk_bank", "woori_bank"];
+const CARD_SOURCES = ["codef_woori_card", "codef_shinhan_card", "codef_lotte_card", "shinhan_card", "lotte_card", "gowid_card", "kb_card"];
+
+/** 은행 출금과 카드 결제(중복·취소 빼고). 카드는 계산서만 온 건에만 쓴다 — 입금요청은 이체다. */
+async function loadBankOuts(entityCodes: string[], from: string, to: string): Promise<(BankOut & { card: boolean })[]> {
   if (entityCodes.length === 0) return [];
-  const rows = await db.execute<{ id: string; entity_code: string; date: string; amount: string; counterparty: string | null; expense_id: string | null }>(sql`
-    SELECT t.id::text AS id, t.entity_code, t.date::text AS date, t.amount::text AS amount, t.counterparty, t.expense_id::text AS expense_id
+  const rows = await db.execute<{ id: string; entity_code: string; date: string; amount: string; counterparty: string | null; expense_id: string | null; card: boolean }>(sql`
+    SELECT t.id::text AS id, t.entity_code, t.date::text AS date, t.amount::text AS amount, t.counterparty, t.expense_id::text AS expense_id,
+           t.source_type IN (${sql.join(CARD_SOURCES.map((x) => sql`${x}`), sql`, `)}) AS card
       FROM hanahone_erp.transactions t
-     WHERE t.type = 'out' AND t.source_type IN ('codef_woori_bank', 'codef_shinhan_bank', 'codef_ibk_bank', 'woori_bank')
+     WHERE t.type = 'out' AND t.source_type IN (${sql.join([...BANK_SOURCES, ...CARD_SOURCES].map((x) => sql`${x}`), sql`, `)})
        AND t.is_duplicate IS NOT TRUE AND t.is_cancel IS NOT TRUE
        AND t.entity_code IN (${sql.join(entityCodes.map((c) => sql`${c}`), sql`, `)})
        AND t.date BETWEEN ${from}::date AND ${to}::date`);
   return [...rows].map((r) => ({
-    id: r.id, entityCode: r.entity_code, date: r.date, amount: num(r.amount), counterparty: r.counterparty, expenseId: r.expense_id,
+    id: r.id, entityCode: r.entity_code, date: r.date, amount: num(r.amount), counterparty: r.counterparty,
+    // 카드에 이어진 비용은 법카 등록 건이라 계산서와 맞춰도 된다
+    expenseId: r.card ? null : r.expense_id, card: r.card,
   }));
 }
 
@@ -370,7 +376,7 @@ export async function getInvoiceCheck(params: { month: string; companySlugs: str
     })),
   ];
   // 입금요청이 먼저 출금을 가져가고, 남은 출금으로 계산서만 있는 건을 본다
-  const pays = matchPayments(targets.filter((t) => t.expenseId), outs);
+  const pays = matchPayments(targets.filter((t) => t.expenseId), outs.filter((o) => !o.card));
   const spent = new Set([...pays.values()].flatMap((p) => p.outIds));
   const invPays = matchPayments(targets.filter((t) => !t.expenseId), outs.filter((o) => !spent.has(o.id)));
 
