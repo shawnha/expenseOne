@@ -210,6 +210,11 @@ export default function CorporateCardForm({ initialCompanies, prefillData, myCat
   const selectedCompanySlug =
     initialCompanies?.find((c) => c.id === companyId)?.slug ?? null;
   const askBranch = shouldAskBranch(selectedCompanySlug, watch("category"));
+  /** 사입 계산서 금액의 기준. 달러 건은 원화 확정액을 몰라 약국별 금액을 직접 넣는다. */
+  const purchaseBilling = (amount = Number(watch("amount")) || 0) => ({
+    companySlug: selectedCompanySlug,
+    requestTotal: currency === "KRW" ? Math.round(amount) : 0,
+  });
 
   // 같은 가맹점에서 예전에 쓴 적이 있으면 그때 카테고리를 추천한다.
   // 고위드 알림으로 들어온 경우 가맹점이 이미 채워져 있어서 바로 뜬다.
@@ -407,7 +412,7 @@ export default function CorporateCardForm({ initialCompanies, prefillData, myCat
           ...(activePlanId ? { planId: activePlanId } : {}),
           ...(subscriptionOn ? { cardSubscription: true } : {}),
           hasFreelancerWithholding: freelancerDeduction,
-          ...toPurchasePayload(purchase),
+          ...toPurchasePayload(purchase, purchaseBilling(data.amount)),
           branch: askBranch ? branch : null,
         }),
       });
@@ -927,7 +932,7 @@ export default function CorporateCardForm({ initialCompanies, prefillData, myCat
 
         {/* 사입 — 약국 납품이면 체크. 세금계산서 발행 관리로 이어진다. */}
         <div className="glass p-6 mt-4">
-          <PurchaseFields value={purchase} onChange={setPurchase} />
+          <PurchaseFields value={purchase} onChange={setPurchase} billing={purchaseBilling()} />
         </div>
 
         {/* 파일 첨부 (선택) */}

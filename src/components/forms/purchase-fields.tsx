@@ -2,7 +2,8 @@
 
 import { useId } from "react";
 import { Plus, X } from "lucide-react";
-import { breakdownFor, type VatMode } from "@/lib/utils/vat";
+import { billLine, usesRequestMarkup, type PurchaseBilling } from "@/lib/purchase-billing";
+import type { PurchaseFieldValues, PurchaseLine } from "@/components/forms/purchase-payload";
 import { VatModeSelect } from "@/components/forms/vat-mode-select";
 
 // ---------------------------------------------------------------------------
@@ -23,25 +24,16 @@ import { VatModeSelect } from "@/components/forms/vat-mode-select";
 // (제보 2026-09-02). 별도로 넣고 싶으면 줄마다 바꿀 수 있다.
 // ---------------------------------------------------------------------------
 
-export interface PurchaseLine {
-  pharmacyName: string;
-  pharmacyBizNo: string;
-  /** 사용자가 친 금액. vatMode에 따라 총액이거나 공급가액이다. */
-  amount: string;
-  vatMode: VatMode;
-  purchaseItems: string;
-}
-
-export interface PurchaseFieldValues {
-  isPurchase: boolean;
-  lines: PurchaseLine[];
-}
-
 interface Props {
   value: PurchaseFieldValues;
   onChange: (next: PurchaseFieldValues) => void;
   error?: string;
+  /** 어느 회사의, 얼마짜리 비용인지 — 리테일은 입금요청 금액 × 1.1 로 계산한다. */
+  billing: PurchaseBilling;
 }
+
+export { toPurchasePayload } from "@/components/forms/purchase-payload";
+export type { PurchaseFieldValues, PurchaseLine } from "@/components/forms/purchase-payload";
 
 function digitsOnly(v: string) {
   return v.replace(/\D/g, "");
@@ -71,8 +63,10 @@ export const emptyPurchaseFields: PurchaseFieldValues = {
   lines: [{ ...emptyLine }],
 };
 
-export function PurchaseFields({ value, onChange, error }: Props) {
+export function PurchaseFields({ value, onChange, error, billing }: Props) {
   const id = useId();
+  const markup = usesRequestMarkup(billing);
+  const single = value.lines.length === 1;
 
   const setLine = (i: number, patch: Partial<PurchaseLine>) =>
     onChange({
@@ -87,7 +81,7 @@ export function PurchaseFields({ value, onChange, error }: Props) {
 
   const totals = value.lines.reduce(
     (acc, l) => {
-      const b = breakdownFor(Number(digitsOnly(l.amount)) || 0, l.vatMode);
+      const b = billLine(l, value.lines.length, billing);
       return { supply: acc.supply + b.supply, vat: acc.vat + b.vat };
     },
     { supply: 0, vat: 0 },
@@ -120,7 +114,7 @@ export function PurchaseFields({ value, onChange, error }: Props) {
       {value.isPurchase && (
         <div className="mt-3 flex flex-col gap-3 border-t border-[var(--apple-separator)] pt-3">
           {value.lines.map((line, i) => {
-            const b = breakdownFor(Number(digitsOnly(line.amount)) || 0, line.vatMode);
+            const b = billLine(line, value.lines.length, billing);
             return (
               <div
                 key={i}
@@ -182,7 +176,8 @@ export function PurchaseFields({ value, onChange, error }: Props) {
                     htmlFor={`${id}-amount-${i}`}
                     className="mb-1 block text-[13px] text-[var(--apple-secondary-label)]"
                   >
-                    이 약국에 청구할 금액 <span className="text-[var(--apple-red)]">*</span>
+                    {markup ? (single ? "입금요청 금액" : "이 약국 몫 입금요청 금액") : "이 약국에 청구할 금액"}{" "}
+                    {!(markup && single) && <span className="text-[var(--apple-red)]">*</span>}
                   </label>
                   <input
                     id={`${id}-amount-${i}`}
@@ -193,16 +188,22 @@ export function PurchaseFields({ value, onChange, error }: Props) {
                     }
                     onChange={(e) => setLine(i, { amount: digitsOnly(e.target.value) })}
                     inputMode="numeric"
-                    placeholder="0"
+                    placeholder={markup && single && billing.requestTotal > 0 ? billing.requestTotal.toLocaleString("ko-KR") : "0"}
                     className="glass-input h-11 w-full rounded-xl px-3 text-[15px] tabular-nums"
                   />
-                  <div className="mt-2">
-                    <VatModeSelect
-                      value={line.vatMode}
-                      onChange={(m) => setLine(i, { vatMode: m })}
-                      label="입력한 금액"
-                    />
-                  </div>
+                  {markup ? (
+                    <p className="mt-1 text-[12px] text-[var(--apple-tertiary-label)]">
+                      {single ? "비워 두면 위에 넣은 금액 전체를 씁니다. " : ""}여기에 부가세 10%를 더해 계산서를 발행합니다.
+                    </p>
+                  ) : (
+                    <div className="mt-2">
+                      <VatModeSelect
+                        value={line.vatMode}
+                        onChange={(m) => setLine(i, { vatMode: m })}
+                        label="입력한 금액"
+                      />
+                    </div>
+                  )}
                   {b.total > 0 && (
                     <div className="mt-2 space-y-0.5 rounded-lg bg-[rgba(0,122,255,0.06)] p-2.5 text-[12px] tabular-nums">
                       <div className="flex justify-between">
@@ -252,10 +253,24 @@ export function PurchaseFields({ value, onChange, error }: Props) {
           </button>
 
           <p className="text-[12px] text-[var(--apple-tertiary-label)]">
-            위의 비용 금액(우리가 매입한 돈)이 아니라, <b>약국에 청구할 금액</b>을 넣습니다.
-            기본은 <b>부가세 포함 총액</b>입니다. 약국마다 계산서가 따로 나가므로 발행
+            {markup ? (
+              <>리테일 사입은 <b>입금요청 금액 × 1.1</b>로 계산서를 발행합니다. </>
+            ) : (
+              <>
+                위의 비용 금액(우리가 매입한 돈)이 아니라, <b>약국에 청구할 금액</b>을 넣습니다.
+                기본은 <b>부가세 포함 총액</b>입니다.{" "}
+              </>
+            )}
+            약국마다 계산서가 따로 나가므로 발행
             체크도 약국별로 관리됩니다.
           </p>
+
+          {markup && !single && totals.supply > 0 && billing.requestTotal > 0 && totals.supply !== billing.requestTotal && (
+            <p className="text-[12px] text-[var(--apple-orange)]">
+              약국별 금액의 합({totals.supply.toLocaleString("ko-KR")}원)이 입금요청 금액(
+              {billing.requestTotal.toLocaleString("ko-KR")}원)과 다릅니다.
+            </p>
+          )}
 
           {value.lines.length > 1 && totals.supply > 0 && (
             <div className="space-y-1 rounded-lg bg-[rgba(0,122,255,0.06)] p-3 text-[13px]">
@@ -283,26 +298,4 @@ export function PurchaseFields({ value, onChange, error }: Props) {
       )}
     </div>
   );
-}
-
-/** 제출 payload로 변환. 체크가 꺼져 있으면 줄은 보내지 않는다. */
-export function toPurchasePayload(v: PurchaseFieldValues) {
-  if (!v.isPurchase) return { isPurchase: false };
-  return {
-    isPurchase: true,
-    purchaseLines: v.lines
-      // 완전히 빈 줄은 무시한다 — 「약국 추가」를 눌렀다가 안 채운 경우.
-      .filter((l) => l.pharmacyName.trim() || digitsOnly(l.amount))
-      .map((l) => {
-        // 화면과 저장이 같은 규칙을 쓰도록 breakdownFor를 그대로 통과시킨다.
-        const b = breakdownFor(Number(digitsOnly(l.amount)) || 0, l.vatMode);
-        return {
-          pharmacyName: l.pharmacyName.trim(),
-          pharmacyBizNo: l.pharmacyBizNo.trim() || null,
-          supplyAmount: b.supply,
-          vatAmount: b.vat,
-          purchaseItems: l.purchaseItems.trim() || null,
-        };
-      }),
-  };
 }
