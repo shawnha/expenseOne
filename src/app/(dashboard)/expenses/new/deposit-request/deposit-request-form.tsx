@@ -266,6 +266,11 @@ export default function DepositRequestForm({ initialCompanies, myCategories = []
   const selectedCompanySlug =
     initialCompanies?.find((c) => c.id === companyId)?.slug ?? null;
   const askBranch = shouldAskBranch(selectedCompanySlug, watch("category"));
+  /** 사입 계산서 금액의 기준. 달러 건은 원화 확정액을 몰라 약국별 금액을 직접 넣는다. */
+  const purchaseBilling = (amount = Number(watch("amount")) || 0) => ({
+    companySlug: selectedCompanySlug,
+    requestTotal: currency === "KRW" ? Math.round(amount) : 0,
+  });
 
   // Handle company change — only update companyId (currency is independent)
   // 사용자가 회사를 **직접 눌렀는지**. 눌렀으면 계좌를 불러와도 회사는 건드리지
@@ -988,7 +993,7 @@ export default function DepositRequestForm({ initialCompanies, myCategories = []
           ...(prefill ? { recurringOccurrenceId: prefill.occurrenceId } : {}),
           ...(selectedPlan && !prefill && !planCompanyMismatch ? { planId: selectedPlan.id } : {}),
           hasFreelancerWithholding: freelancerDeduction,
-          ...toPurchasePayload(purchase),
+          ...toPurchasePayload(purchase, purchaseBilling(data.amount)),
           branch: askBranch ? branch : null,
         }),
       });
@@ -1902,7 +1907,7 @@ export default function DepositRequestForm({ initialCompanies, myCategories = []
 
         {/* 사입 — 약국 납품이면 체크. 세금계산서 발행 관리로 이어진다. */}
         <div className="glass p-6 mt-4">
-          <PurchaseFields value={purchase} onChange={setPurchase} />
+          <PurchaseFields value={purchase} onChange={setPurchase} billing={purchaseBilling()} />
         </div>
 
 
