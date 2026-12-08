@@ -4,6 +4,7 @@ import { and, eq, isNull, lte, inArray } from "drizzle-orm";
 import { sendPushToAdmins, sendPushToUser } from "@/services/push.service";
 import { notifySlackDirect, notifySlackText } from "@/services/slack.service";
 import { deriveInvoiceAmounts, invoiceDueDate } from "@/services/expense.service";
+import { autoMarkIssuedInvoices } from "@/services/purchase-invoice-auto.service";
 import {
   buildReminderPush,
   buildReminderSlackText,
@@ -43,6 +44,13 @@ function todayKST() {
 export { stageForToday };
 
 export async function runInvoiceReminder() {
+  // 실제 발행이 확인된 줄을 먼저 닫는다(알림 없는 날에도). 실패해도 알림은 나가야 한다.
+  try {
+    await autoMarkIssuedInvoices();
+  } catch (err) {
+    console.error("[InvoiceReminder] 발행 자동 확인 실패:", err);
+  }
+
   const stage = stageForToday(todayKST());
   if (!stage) {
     return { skipped: true, reason: "알림 단계가 아닌 날" } as const;
