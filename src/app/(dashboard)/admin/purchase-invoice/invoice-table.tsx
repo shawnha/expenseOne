@@ -16,6 +16,8 @@ function ymd(s: string) {
 
 interface Props {
   months: PurchaseInvoiceMonth[];
+  /** 줄 id → 확인된 매출 계산서 */
+  evidence: Record<string, { issueDate: string; total: number }>;
 }
 
 // ---------------------------------------------------------------------------
@@ -28,7 +30,7 @@ interface Props {
 // 다만 같은 사업자의 여러 지점이라 한 장으로 처리하는 경우도 있어서, 묶음
 // 헤더에 「남은 N곳 한꺼번에」를 둔다.
 // ---------------------------------------------------------------------------
-export function InvoiceTable({ months }: Props) {
+export function InvoiceTable({ months, evidence }: Props) {
   const router = useRouter();
   const [pending, startTransition] = useTransition();
   const [busy, setBusy] = useState<string | null>(null);
@@ -197,6 +199,11 @@ export function InvoiceTable({ months }: Props) {
                                       </>
                                     )}
                                   </button>
+                                  {evidence[l.id] && (
+                                    <p className="mt-1 text-xs tabular-nums text-[var(--apple-secondary-label)]">
+                                      계산서 {ymd(evidence[l.id].issueDate)} · {won(evidence[l.id].total)}
+                                    </p>
+                                  )}
                                 </td>
                               </tr>
                             );

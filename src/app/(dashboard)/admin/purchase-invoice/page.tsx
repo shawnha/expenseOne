@@ -4,6 +4,7 @@ import Link from "next/link";
 import { Download, AlertTriangle } from "lucide-react";
 import { getCachedCurrentUser } from "@/lib/supabase/cached";
 import { getPurchaseInvoiceSummary } from "@/services/expense.service";
+import { getIssuedInvoiceEvidence } from "@/services/purchase-invoice-auto.service";
 import { AdminCompanyFilter } from "@/components/admin/company-filter";
 import { InvoiceTable } from "./invoice-table";
 
@@ -34,7 +35,10 @@ async function Content({ searchParams }: PageProps) {
   const status =
     statusParam === "unissued" || statusParam === "issued" ? statusParam : "all";
 
-  const months = await getPurchaseInvoiceSummary({ company, status });
+  const [months, evidence] = await Promise.all([
+    getPurchaseInvoiceSummary({ company, status }),
+    getIssuedInvoiceEvidence(),
+  ]);
 
   const unissuedCount = months.reduce((a, m) => a + m.unissuedCount, 0);
   const unissuedTotal = months.reduce((a, m) => a + m.unissuedTotal, 0);
@@ -55,6 +59,7 @@ async function Content({ searchParams }: PageProps) {
           </h1>
           <p className="mt-1 text-[13px] text-[var(--apple-secondary-label)]">
             약국에 납품한 사입 건입니다. 발행 기한은 매입한 달의 <b>익월 10일</b>입니다.
+            발행한 계산서가 확인되면 매일 아침 자동으로 완료됩니다.
           </p>
         </div>
         <Link
@@ -121,7 +126,7 @@ async function Content({ searchParams }: PageProps) {
         </div>
       </div>
 
-      <InvoiceTable months={months} />
+      <InvoiceTable months={months} evidence={evidence} />
     </div>
   );
 }

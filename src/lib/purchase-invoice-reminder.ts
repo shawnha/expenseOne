@@ -127,7 +127,7 @@ export function buildReminderSlackText(
   const sorted = [...lines].sort((a, b) => a.transactionDate.localeCompare(b.transactionDate));
   const shown = sorted.slice(0, REMINDER_MAX_LINES);
 
-  const out = [headline(stage, dueLabel), `아직 「발행 완료」를 누르지 않은 약국 ${lines.length}곳 · ${won(total)}`];
+  const out = [headline(stage, dueLabel), `아직 발행이 확인되지 않은 약국 ${lines.length}곳 · ${won(total)}`];
   for (const l of shown) {
     const date = l.transactionDate.slice(5).replace("-", ".");
     const who = l.submitterName ? ` ${esc(l.submitterName)}` : "";
@@ -136,7 +136,7 @@ export function buildReminderSlackText(
   if (sorted.length > shown.length) out.push(`…외 ${sorted.length - shown.length}곳`);
   out.push(
     "_사입으로 등록된 비용의 납품 약국 줄 중 「발행 완료」 표시가 없는 것을 셉니다. 결제 방식(현금·외상)은 보지 않습니다 — " +
-      "발행했으면 「발행 완료」를 누르면 멈추고, 세금계산서가 필요 없는 건이면 비용에서 「사입」 표시를 빼 주세요._",
+      "발행한 계산서의 사업자번호·금액이 맞으면 자동으로 완료됩니다. 금액을 바꾸거나 다른 건과 합쳐 발행했으면 「발행 완료」를 눌러 주시고, 세금계산서가 필요 없는 건이면 비용에서 「사입」 표시를 빼 주세요._",
   );
   out.push(`<${opts.appUrl}/admin/purchase-invoice|발행 관리 열기>`);
   return out.join("\n");
