@@ -4,7 +4,7 @@
  */
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { cancelCredits, looksPersonal, matchInvoices, namesMatch, originalDocNoOf, type CheckExpense, type CheckInvoice, type Decision } from "./match";
+import { cancelCredits, correctionChains, looksPersonal, matchInvoices, namesMatch, originalDocNoOf, type CheckExpense, type CheckInvoice, type Decision } from "./match";
 
 let n = 0;
 const ex = (p: Partial<CheckExpense> & { amount: number; date: string; accountHolder: string }): CheckExpense => ({
@@ -178,5 +178,37 @@ describe("부분 선지급", () => {
     const r = run([deposit()], [inv({ id: 1, total: 20_000_000, issueDate: "2026-11-30", counterparty: "예시식품" })]).get("dep")!;
     assert.equal(r.status, "MATCHED");
     assert.equal(r.basis, 20_000_000);
+  });
+});
+
+describe("수정 이력", () => {
+  const party = { counterparty: "예시상사", bizNo: "1234567890" };
+  it("재발행분 비고의 당초 승인번호로 원본·취소를 잇는다", () => {
+    const { reissued, voided } = correctionChains([
+      inv({ id: 1, total: 500_000, issueDate: "2026-11-19", documentNo: "20261119-10261208-00000002", originalDocNo: "20261208-10261208-00000001", ...party }),
+      inv({ id: 2, total: 500_000, issueDate: "2026-12-08", documentNo: "20261208-10261208-00000001", ...party }),
+      inv({ id: 3, total: -500_000, issueDate: "2026-12-08", documentNo: "20261208-10261208-00000003", originalDocNo: "20261208-10261208-00000001", ...party }),
+    ]);
+    assert.deepEqual([...reissued.keys()], [1]);
+    assert.equal(reissued.get(1)!.original.id, 2);
+    assert.equal(reissued.get(1)!.cancel.id, 3);
+    assert.equal(voided.length, 0);
+  });
+  it("비고가 없으면 취소와 같은 날 발급된 같은 금액 한 장을 재발행분으로 본다", () => {
+    const { reissued } = correctionChains([
+      inv({ id: 1, total: 440_000, issueDate: "2026-10-06", documentNo: "20261006-10261006-1", ...party }),
+      inv({ id: 2, total: -440_000, issueDate: "2026-10-13", documentNo: "20261013-10261013-2", ...party }),
+      inv({ id: 3, total: 440_000, issueDate: "2026-10-13", documentNo: "20261013-10261013-3", ...party }),
+    ]);
+    assert.equal(reissued.get(3)?.original.id, 1);
+  });
+  it("재발행분이 없으면 원본+취소를 따로 남긴다", () => {
+    const { reissued, voided } = correctionChains([
+      inv({ id: 1, total: 100_000, issueDate: "2026-10-06", documentNo: "20261006-10261006-1", ...party }),
+      inv({ id: 2, total: -100_000, issueDate: "2026-10-20", documentNo: "20261020-10261020-2", ...party }),
+      inv({ id: 3, total: 100_000, issueDate: "2026-11-01", documentNo: "20261101-10261101-3", ...party }),
+    ]);
+    assert.equal(reissued.size, 0, "다른 날 발급된 같은 금액은 재발행분으로 추정하지 않는다");
+    assert.deepEqual(voided.map((v) => [v.original.id, v.cancel.id]), [[1, 2]]);
   });
 });

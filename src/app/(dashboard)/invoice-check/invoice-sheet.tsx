@@ -5,7 +5,7 @@ import Link from "next/link";
 import { Check } from "lucide-react";
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import type { InvoiceCheckRow, InvoiceDetail } from "@/services/invoice-check.service";
-import { fmtBizNo, fmtDate, paidFor, PaymentBadge, paymentStyle, pillGhost, pillPrimary, signedWon, STATUS_STYLE, won } from "./invoice-parts";
+import { CorrectionTrail, fmtBizNo, fmtDate, paidFor, PaymentBadge, paymentStyle, pillGhost, pillPrimary, signedWon, STATUS_STYLE, won } from "./invoice-parts";
 
 type Loaded = { state: "loading" } | { state: "error"; message: string } | { state: "ok"; data: InvoiceDetail };
 
@@ -235,6 +235,10 @@ export function InvoiceSheet({ row, isAdmin, busy, onClose, onApprove, onPick, o
                 </div>
               )}
 
+              {inv && <CorrectionTrail inv={inv} />}
+              {row.status === "VOIDED" && (
+                <p className="mb-2 text-[12px] text-[var(--apple-secondary-label)]">원본 계산서가 취소(마이너스) 계산서로 지워졌고, 다시 발행된 계산서는 아직 없어요. 두 장을 눌러 볼 수 있어요.</p>
+              )}
               {row.invoices.length === 0 ? (
                 <p className="rounded-xl border border-dashed border-[var(--apple-separator)] p-6 text-center text-sm text-[var(--apple-secondary-label)]">
                   {row.status === "NOT_NEEDED" ? "계산서가 필요 없는 건으로 표시돼 있어요" : "붙은 계산서가 없어요"}

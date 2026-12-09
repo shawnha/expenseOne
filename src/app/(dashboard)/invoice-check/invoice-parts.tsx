@@ -27,6 +27,7 @@ export const STATUS_STYLE: Record<CheckStatus, { label: string; text: string; do
   NOT_NEEDED: { label: "계산서 없음", text: "text-[var(--apple-secondary-label)]", dot: "bg-[var(--apple-secondary-label)]" },
   PENDING: { label: "승인 대기", text: "text-[var(--apple-blue)]", dot: "bg-[var(--apple-blue)]" },
   NO_REQUEST: { label: "입금요청 없음", text: "text-[var(--apple-secondary-label)]", dot: "bg-[var(--apple-secondary-label)]" },
+  VOIDED: { label: "취소됨", text: "text-[var(--apple-secondary-label)]", dot: "bg-[var(--apple-secondary-label)]" },
   UNMAPPED: { label: "대조 불가", text: "text-[var(--apple-secondary-label)]", dot: "bg-[var(--apple-secondary-label)]" },
 };
 
@@ -71,11 +72,36 @@ export function paymentStyle(row: PayRow) {
 }
 
 export function PaymentBadge({ row, className = "" }: { row: PayRow; className?: string }) {
+  if (row.status === "VOIDED") return <span className={`text-[12px] text-[var(--apple-secondary-label)] ${className}`}>원본과 취소가 서로 지워짐</span>;
   const p = paymentStyle(row);
   return (
     <span title={p.hint} className={`inline-flex flex-wrap items-baseline gap-x-1 text-[12px] font-medium ${p.text} ${className}`}>
       {p.label}
       {row.payment.date && <span className="font-normal tabular-nums">{fmtMd(row.payment.date)}</span>}
     </span>
+  );
+}
+
+/** 수정 발행된 계산서의 원본 → 취소 → 지금 계산서. */
+export function CorrectionTrail({ inv }: { inv: InvoiceRef }) {
+  const c = inv.correction;
+  if (!c) return null;
+  const line = (label: string, i: InvoiceRef, cls = "") => (
+    <li className={`grid grid-cols-[3.2rem_minmax(0,1fr)_auto] gap-2 ${cls}`}>
+      <span className="text-[var(--apple-secondary-label)]">{label}</span>
+      <span className="truncate font-mono text-[11px]" title={i.documentNo ?? undefined}>{fmtDate(i.issueDate)} · {shortNo(i.documentNo)}</span>
+      <span className="text-right">{signedWon(i.total)}</span>
+    </li>
+  );
+  return (
+    <section aria-label="수정 이력" className="mb-2 rounded-xl border border-[var(--apple-orange)]/25 bg-[var(--apple-orange)]/8 p-3 text-[12px] tabular-nums text-[var(--apple-label)]">
+      <p className="mb-1.5 font-semibold text-[var(--apple-orange)]">수정 발행된 계산서예요</p>
+      <ul className="flex flex-col gap-1">
+        {line("원본", c.original, "text-[var(--apple-secondary-label)] line-through decoration-[var(--apple-secondary-label)]/50")}
+        {line("취소", c.cancel)}
+        {line("지금", inv, "font-medium")}
+      </ul>
+      <p className="mt-1.5 text-[11px] text-[var(--apple-secondary-label)]">원본과 취소는 서로 지워져 합계에 들어가지 않아요.</p>
+    </section>
   );
 }

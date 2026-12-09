@@ -23,6 +23,7 @@ export type CheckStatus =
   | "NOT_NEEDED" // 계산서 안 받는 건 (관리자가 정함)
   | "PENDING" // 계산서는 왔고 입금요청이 승인 대기 (계산서에서 시작한 줄)
   | "NO_REQUEST" // 계산서는 왔는데 짝이 되는 입금요청이 없음 (계산서에서 시작한 줄)
+  | "VOIDED" // 원본과 취소(마이너스) 계산서가 서로 지워졌고 재발행분은 없음 (계산서에서 시작한 줄)
   | "UNMAPPED"; // 법인이 ERP 에 없어 대조 불가
 
 export interface CheckExpense {
@@ -176,8 +177,19 @@ export function originalDocNoOf(note: string | null | undefined): string | null 
  * 짝이 없는 마이너스(일부 감액)는 자동 대조에서만 뺀다.
  */
 export function cancelCredits(invoices: CheckInvoice[]): CheckInvoice[] {
+  const removed = new Set<number>();
+  for (const p of creditPairs(invoices)) {
+    removed.add(p.cancel.id);
+    if (p.original) removed.add(p.original.id);
+  }
+  return invoices.filter((i) => !removed.has(i.id));
+}
+
+/** 마이너스 계산서마다 지우는 원본(없으면 null) — cancelCredits 와 같은 규칙. */
+export function creditPairs<T extends CheckInvoice>(invoices: T[]): { cancel: T; original: T | null }[] {
   const sorted = [...invoices].sort((a, b) => a.issueDate.localeCompare(b.issueDate) || a.id - b.id);
   const removed = new Set<number>();
+  const out: { cancel: T; original: T | null }[] = [];
   for (const neg of sorted) {
     if (neg.total >= 0) continue;
     removed.add(neg.id);
@@ -197,8 +209,38 @@ export function cancelCredits(invoices: CheckInvoice[]): CheckInvoice[] {
       // 앞선 날짜를 먼저(같은 날 재발행분은 남긴다)
       .sort((a, b) => (a.issueDate < neg.issueDate ? 0 : 1) - (b.issueDate < neg.issueDate ? 0 : 1) || b.issueDate.localeCompare(a.issueDate) || a.id - b.id)[0];
     if (target) removed.add(target.id);
+    out.push({ cancel: neg, original: target ?? null });
   }
-  return invoices.filter((i) => !removed.has(i.id));
+  return out;
+}
+
+/** 승인번호 가운데 8자리(1 + 발급 연월일 7자리 꼴) — 같은 날 발급된 계산서끼리 묶을 때 쓴다. */
+const issuedSegment = (doc: string | null | undefined) => (doc ?? "").split("-")[1] ?? null;
+
+/**
+ * 수정(취소·재발행) 이력. 원본을 지운 마이너스 계산서마다 재발행분을 찾는다:
+ * ① 재발행분 비고의 「당초 승인번호」가 원본을 가리키면 그것, ② 없으면 같은 상대방·같은 합계로 취소와 같은 날 발급된 한 장(하나뿐일 때).
+ * 재발행분이 없으면 voided — 원본과 취소가 서로 지워졌을 뿐이다.
+ */
+export function correctionChains<T extends CheckInvoice>(invoices: T[]): {
+  reissued: Map<number, { original: T; cancel: T }>;
+  voided: { original: T; cancel: T }[];
+} {
+  const pairs = creditPairs(invoices).filter((p): p is { cancel: T; original: T } => !!p.original);
+  const inPair = new Set(pairs.flatMap((p) => [p.cancel.id, p.original.id]));
+  const reissued = new Map<number, { original: T; cancel: T }>();
+  const voided: { original: T; cancel: T }[] = [];
+  for (const p of pairs) {
+    const free = invoices.filter((i) => i.total > 0 && !inPair.has(i.id) && !reissued.has(i.id) && i.entityCode === p.original.entityCode);
+    const same = (i: T) => (p.original.bizNo && i.bizNo ? i.bizNo === p.original.bizNo : namesMatch(i.counterparty, p.original.counterparty));
+    const byNote = free.find((i) => !!p.original.documentNo && i.originalDocNo === p.original.documentNo && same(i));
+    const seg = issuedSegment(p.cancel.documentNo);
+    const sameDay = seg ? free.filter((i) => same(i) && i.total === p.original.total && issuedSegment(i.documentNo) === seg) : [];
+    const hit = byNote ?? (sameDay.length === 1 ? sameDay[0] : undefined);
+    if (hit) reissued.set(hit.id, { original: p.original, cancel: p.cancel });
+    else voided.push({ original: p.original, cancel: p.cancel });
+  }
+  return { reissued, voided };
 }
 
 // --- 부분합 ------------------------------------------------------------------------------
