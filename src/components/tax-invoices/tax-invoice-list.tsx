@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { CheckCircle2, Copy, FileSpreadsheet, Pencil, Plus, RotateCcw, XCircle } from "lucide-react";
+import { AlertTriangle, CheckCircle2, Copy, FileSpreadsheet, Pencil, Plus, RotateCcw, XCircle } from "lucide-react";
 import { toast } from "sonner";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
@@ -83,6 +83,7 @@ export function TaxInvoiceList({
   const visible = filter === "ALL" ? items : items.filter((i) => i.status === filter);
   const pendingTotal = items.filter((i) => i.status === "REQUESTED").reduce((a, i) => a + i.total, 0);
   const overdue = items.filter((i) => i.status === "REQUESTED" && issueDeadline(i.supplyDate) < todayKST()).length;
+  const unverified = items.filter((i) => i.status === "ISSUED" && (i.hometaxCheck?.state === "NOT_FOUND" || i.hometaxCheck?.state === "AMOUNT_DIFF")).length;
 
   return (
     <div className="flex flex-col gap-4 sm:gap-5">
@@ -118,6 +119,13 @@ export function TaxInvoiceList({
           {overdue > 0 && (
             <span className="text-[var(--apple-red)]"> · 발행 기한(공급일 다음 달 10일)을 넘긴 건 {overdue}건</span>
           )}
+        </div>
+      )}
+
+      {isAdmin && unverified > 0 && (
+        <div className="rounded-xl border border-[var(--apple-orange)]/20 bg-[var(--apple-orange)]/10 p-4 text-footnote text-[var(--apple-label)]">
+          발행 완료로 표시했지만 홈택스에서 금액이 맞는 계산서를 못 찾은 건 <strong className="tabular-nums">{unverified}건</strong>
+          <span className="text-[var(--apple-secondary-label)]"> · 발행 기록은 하루 4번 들어옵니다</span>
         </div>
       )}
 
@@ -306,15 +314,7 @@ function RequestCard({ item, isAdmin, focused }: { item: TaxInvoiceView; isAdmin
         {item.cancelledAt && ` · ${kstStamp(item.cancelledAt)} 취소${item.cancelReason ? ` (${item.cancelReason})` : ""}`}
       </p>
 
-      {isAdmin && item.hometaxMatch && (
-        <div className="flex items-start gap-2 rounded-xl border border-[var(--apple-green)]/20 bg-[var(--apple-green)]/10 p-3 text-footnote text-[var(--apple-label)]">
-          <CheckCircle2 className="mt-0.5 size-4 shrink-0 text-[var(--apple-green)]" aria-hidden="true" />
-          <span>
-            홈택스에 같은 계산서가 보입니다({mmdd(item.hometaxMatch.issueDate)} 발행 · {won(item.hometaxMatch.total)}).
-            이미 발행했다면 「발행 완료」를 눌러주세요.
-          </span>
-        </div>
-      )}
+      {isAdmin && item.hometaxCheck && <HometaxCheckNote item={item} />}
 
       {(item.canEdit || (isAdmin && item.status !== "CANCELLED")) && (
         <div className="flex flex-wrap items-center justify-end gap-2 border-t border-[var(--apple-separator)] pt-3">
@@ -382,5 +382,49 @@ function RequestCard({ item, isAdmin, focused }: { item: TaxInvoiceView; isAdmin
         </AlertDialogContent>
       </AlertDialog>
     </article>
+  );
+}
+
+/** 홈택스에 실제로 나간 계산서와 맞춰 본 결과. 여러 요청을 한 장에 묶어 발행했으면 몇 건 합인지 적는다. */
+function HometaxCheckNote({ item }: { item: TaxInvoiceView }) {
+  const c = item.hometaxCheck!;
+  const found = c.state === "MATCHED" || c.state === "GROUPED";
+  const issued = item.status === "ISSUED";
+  if (!issued && !found) return null;
+  const where = c.issueDate && c.total != null ? `${mmdd(c.issueDate)} 발행 · ${won(c.total)}` : "";
+  const group = c.state === "GROUPED" ? ` · 요청 ${c.groupCount}건(${won(c.groupTotal)})을 한 장에` : "";
+
+  let tone: "green" | "orange" | "gray" = "green";
+  let text: string;
+  if (c.state === "UNAVAILABLE") {
+    tone = "gray";
+    text = "홈택스 발행 기록을 읽지 못해 확인하지 못했습니다.";
+  } else if (found) {
+    text = issued
+      ? `홈택스 발행 확인(${where}${group}).`
+      : `홈택스에 같은 계산서가 보입니다(${where}${group}). 이미 발행했다면 「발행 완료」를 눌러주세요.`;
+    if (c.supplyDiff) {
+      tone = "orange";
+      text += " 합계는 같은데 공급가액이 요청과 다릅니다.";
+    }
+  } else if (c.state === "AMOUNT_DIFF") {
+    tone = "orange";
+    text = `홈택스 계산서 금액이 요청과 다릅니다(${where}, 요청 ${won(item.total)}).`;
+  } else {
+    tone = "orange";
+    text = "홈택스에서 아직 이 계산서를 못 찾았습니다. 발행 기록은 하루 4번 들어옵니다.";
+  }
+  const box = {
+    green: "border-[var(--apple-green)]/20 bg-[var(--apple-green)]/10",
+    orange: "border-[var(--apple-orange)]/20 bg-[var(--apple-orange)]/10",
+    gray: "border-[var(--apple-separator)] bg-[var(--apple-tertiary-system-fill)]",
+  }[tone];
+  return (
+    <div className={cn("flex items-start gap-2 rounded-xl border p-3 text-footnote text-[var(--apple-label)]", box)}>
+      {tone === "green"
+        ? <CheckCircle2 className="mt-0.5 size-4 shrink-0 text-[var(--apple-green)]" aria-hidden="true" />
+        : <AlertTriangle className={cn("mt-0.5 size-4 shrink-0", tone === "orange" ? "text-[var(--apple-orange)]" : "text-[var(--apple-secondary-label)]")} aria-hidden="true" />}
+      <span>{text}</span>
+    </div>
   );
 }
