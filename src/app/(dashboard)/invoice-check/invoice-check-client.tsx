@@ -30,13 +30,13 @@ function kstShort(iso: string) {
 type Filter = "attention" | "MISSING" | "DIFF" | "REVIEW" | "OK" | "NOT_NEEDED" | "NO_REQUEST" | "UNPAID" | "UNMAPPED" | "all";
 
 const STATUS_ORDER: Record<CheckStatus, number> = {
-  MISSING: 0, DIFF: 1, REVIEW: 2, PENDING: 3, NO_REQUEST: 4, MATCHED: 5, LINKED: 6, NOT_NEEDED: 7, UNMAPPED: 8,
+  MISSING: 0, DIFF: 1, REVIEW: 2, PENDING: 3, NO_REQUEST: 4, MATCHED: 5, LINKED: 6, NOT_NEEDED: 7, VOIDED: 8, UNMAPPED: 9,
 };
 
 const isAttention = (s: CheckStatus) => s === "MISSING" || s === "DIFF" || s === "REVIEW";
 
 /** 아직 다 보내지 않았거나 확인이 필요한 건 */
-const isUnpaid = (r: InvoiceCheckRow) => r.payment.state === "UNPAID" || r.payment.state === "PARTIAL" || r.payment.state === "LIKELY";
+const isUnpaid = (r: InvoiceCheckRow) => r.status !== "VOIDED" && (r.payment.state === "UNPAID" || r.payment.state === "PARTIAL" || r.payment.state === "LIKELY");
 
 function matchesFilter(r: InvoiceCheckRow, f: Filter) {
   const s = r.status;
@@ -120,6 +120,7 @@ function ReviewRow({ row, onOpen, isAdmin }: { row: InvoiceCheckRow; onOpen: () 
           <p className="truncate text-[11px] tabular-nums text-[var(--apple-secondary-label)]">
             <span className={row.status === "REVIEW" ? nameCls : ""}>{row.invoices[0].counterparty ?? "상호 없음"}</span>
             {" · "}{row.invoices[0].issueDate.slice(0, 10).replace(/-/g, ".")}{" · "}<span className="font-mono">{row.invoices[0].documentNo ?? "승인번호 없음"}</span>
+            {row.invoices.some((i) => i.correction) && <span className="text-[var(--apple-orange)]"> · 수정 발행</span>}
             {multi && ` 외 ${row.invoices.length - 1}장`}
           </p>
         ) : (
@@ -157,6 +158,7 @@ function ReviewRow({ row, onOpen, isAdmin }: { row: InvoiceCheckRow; onOpen: () 
                 <p key={i.id} className="truncate text-[var(--apple-secondary-label)]" title={i.documentNo ?? undefined}>
                   <span className={nameCls}>{i.counterparty ?? "상호 없음"}</span>
                   {" · "}{i.issueDate.slice(0, 10).replace(/-/g, ".")}{" · "}<span className="font-mono text-[11px]">{i.documentNo ?? "승인번호 없음"}</span>
+                  {i.correction && <span className="text-[var(--apple-orange)]"> · 수정 발행</span>}
                 </p>
               ))}
               {row.invoices.length > shown.length && <p className="text-[11px] text-[var(--apple-secondary-label)]">외 {row.invoices.length - shown.length}장</p>}
@@ -254,7 +256,7 @@ export function InvoiceCheckClient({ month, company, isAdmin, companies }: {
       if (isUnpaid(r)) c.UNPAID++;
       if (r.kind === "INVOICE") c.NO_REQUEST++;
       else if (r.status === "MATCHED" || r.status === "LINKED") c.OK++;
-      else if (r.status !== "PENDING") c[r.status]++;
+      else if (r.status !== "PENDING" && r.status !== "VOIDED") c[r.status]++;
     }
     return c;
   }, [tabRows]);

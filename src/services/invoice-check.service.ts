@@ -19,6 +19,7 @@ import {
   WINDOW_AFTER_DAYS,
   WINDOW_BEFORE_DAYS,
   cancelCredits,
+  correctionChains,
   originalDocNoOf,
   matchInvoices,
   type CheckExpense,
@@ -46,6 +47,8 @@ export interface InvoiceRef {
   documentNo: string | null;
   supply: number;
   total: number;
+  /** 수정 발행된 계산서면 원본과 취소(마이너스) 계산서 */
+  correction?: { original: InvoiceRef; cancel: InvoiceRef } | null;
 }
 
 /**
@@ -169,7 +172,7 @@ type InvoiceDbRow = {
 const toInvoice = (r: InvoiceDbRow): CheckInvoice & InvoiceRef => ({
   id: Number(r.id), entityCode: r.entity_code, issueDate: r.issue_date, counterparty: r.counterparty,
   bizNo: digits(r.biz_no) || null, documentNo: r.document_no, supply: num(r.amount), total: num(r.total),
-  originalDocNo: num(r.total) < 0 ? originalDocNoOf(r.note) : null,
+  originalDocNo: originalDocNoOf(r.note),
 });
 
 async function loadInvoices(entityCodes: string[], from: string, to: string) {
@@ -177,7 +180,7 @@ async function loadInvoices(entityCodes: string[], from: string, to: string) {
   const rows = await db.execute<InvoiceDbRow>(sql`
     SELECT i.id::text AS id, i.entity_code, i.issue_date::text AS issue_date, i.counterparty,
            i.counterparty_biz_no AS biz_no, i.document_no, i.amount::text AS amount, i.total::text AS total,
-           CASE WHEN i.total < 0 THEN i.raw_data->'mcp'->>'note' END AS note
+           i.raw_data->'mcp'->>'note' AS note
       FROM hanahone_erp.invoices i
      WHERE i.direction = 'purchase' AND i.source_kind = 'tax_invoice' AND i.status <> 'cancelled'
        AND i.entity_code IN (${sql.join(entityCodes.map((c) => sql`${c}`), sql`, `)})
@@ -347,7 +350,13 @@ export async function getInvoiceCheck(params: { month: string; companySlugs: str
   });
   // 연결해 둔 계산서가 이번에 읽은 범위 밖이면 복사해 둔 값으로 보여 준다
   const invoiceById = new Map<number, InvoiceRef>(snapshots);
-  for (const i of invoices) invoiceById.set(i.id, i);
+  const plain = (i: InvoiceRef): InvoiceRef => ({ id: i.id, issueDate: i.issueDate, counterparty: i.counterparty, bizNo: i.bizNo, documentNo: i.documentNo, supply: i.supply, total: i.total });
+  // 수정 이력 — 재발행분에 원본·취소를 붙여 보여 준다(누르면 셋 다 볼 수 있게)
+  const chains = correctionChains(invoices);
+  for (const i of invoices) {
+    const c = chains.reissued.get(i.id);
+    invoiceById.set(i.id, c ? { ...plain(i), correction: { original: plain(c.original), cancel: plain(c.cancel) } } : plain(i));
+  }
   const results = matchInvoices(expenseRows.map(toCheck), [...invoices, ...[...snapshots.values()].filter((s) => !invoices.some((i) => i.id === s.id)).map((s) => ({ ...s, entityCode: "_snapshot" }))], decisions);
 
   // 짝이 정해진 계산서(금액 다름은 후보일 뿐이라 뺀다). 남은 것 중 이 달에 온 계산서를 한 줄씩 보여 준다.
@@ -474,9 +483,39 @@ export async function getInvoiceCheck(params: { month: string; companySlugs: str
       };
     });
 
+  // 원본과 취소가 서로 지워지고 재발행분이 없는 계산서 — 사라지지 않게 한 줄로 보여 준다(취소 날짜 기준 달)
+  const voidedRows: InvoiceCheckRow[] = chains.voided
+    .filter((v) => inMonth(v.cancel.issueDate) && slugOf.has(v.cancel.entityCode))
+    .map((v) => {
+      const slug = slugOf.get(v.cancel.entityCode)!;
+      return {
+        key: `void:${v.cancel.id}`,
+        kind: "INVOICE" as const,
+        expenseId: null,
+        payment: { state: "UNPAID" as const, date: null, paid: 0 },
+        fullAmount: null,
+        title: v.original.counterparty ?? "상호 없음",
+        amount: 0,
+        date: v.cancel.issueDate,
+        accountHolder: null,
+        companySlug: slug,
+        companyName: nameOf.get(slug) ?? slug,
+        submitterName: null,
+        fromPlan: false,
+        status: "VOIDED" as const,
+        invoices: [plain(v.original), plain(v.cancel)],
+        sharedWith: [],
+        diff: 0,
+        vatGap: false,
+        personalHint: false,
+        note: null,
+        decidedByName: null,
+      };
+    });
+
   return {
     month,
-    rows: [...requestRows, ...invoiceRows].sort((a, b) => a.date.localeCompare(b.date) || a.key.localeCompare(b.key)),
+    rows: [...requestRows, ...invoiceRows, ...voidedRows].sort((a, b) => a.date.localeCompare(b.date) || a.key.localeCompare(b.key)),
     freshness: slugs
       .filter((s) => COMPANY_ENTITY[s])
       .map((s) => ({ entityCode: COMPANY_ENTITY[s], companySlug: s, loadedAt: freshness.get(COMPANY_ENTITY[s])?.loadedAt ?? null, bankAt: freshness.get(COMPANY_ENTITY[s])?.bankAt ?? null })),
