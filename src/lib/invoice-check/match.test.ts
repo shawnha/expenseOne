@@ -4,7 +4,7 @@
  */
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { cancelCredits, looksPersonal, matchInvoices, namesMatch, type CheckExpense, type CheckInvoice, type Decision } from "./match";
+import { cancelCredits, looksPersonal, matchInvoices, namesMatch, originalDocNoOf, type CheckExpense, type CheckInvoice, type Decision } from "./match";
 
 let n = 0;
 const ex = (p: Partial<CheckExpense> & { amount: number; date: string; accountHolder: string }): CheckExpense => ({
@@ -48,6 +48,35 @@ describe("수정 계산서", () => {
       inv({ id: 3, total: 440_000, issueDate: "2026-10-13", counterparty: "주식회사 성원디피에스", bizNo: "1058710366" }),
     ]);
     assert.deepEqual(left.map((i) => i.id), [3]);
+  });
+  it("당초 승인번호가 있으면 그 원본을 지운다 — 재발행분이 앞 날짜여도 남긴다", () => {
+    const party = { counterparty: "예시상사", bizNo: "1234567890" };
+    const left = cancelCredits([
+      inv({ id: 1, total: 500_000, issueDate: "2026-11-19", documentNo: "20261119-00000000-00000002", ...party }),
+      inv({ id: 2, total: 500_000, issueDate: "2026-12-08", documentNo: "20261208-00000000-00000001", ...party }),
+      inv({ id: 3, total: -500_000, issueDate: "2026-12-08", originalDocNo: "20261208-00000000-00000001", ...party }),
+    ]);
+    assert.deepEqual(left.map((i) => i.id), [1]);
+  });
+  it("비고에서 당초 승인번호를 읽는다", () => {
+    assert.equal(originalDocNoOf("당초 승인번호 (20261208-10000000-00000001)"), "20261208-10000000-00000001");
+    assert.equal(originalDocNoOf(null), null);
+    assert.equal(originalDocNoOf("메모"), null);
+  });
+});
+
+describe("같은 계좌의 다른 예금주 표기", () => {
+  it("대표자 이름만 적은 건도 같은 계좌의 상호로 합을 맞춘다", () => {
+    const a = ex({ id: "a", amount: 300_000, date: "2026-11-06", accountHolder: "홍길동(예시상사)" });
+    const b = ex({ id: "b", amount: 200_000, date: "2026-11-30", accountHolder: "홍길동", holderAliases: ["홍길동(예시상사)"] });
+    const r = run([a, b], [inv({ id: 1, total: 500_000, issueDate: "2026-11-19", counterparty: "예시상사" })]);
+    assert.equal(r.get("a")!.status, "MATCHED");
+    assert.equal(r.get("b")!.status, "MATCHED");
+  });
+  it("별칭이 없으면 개인 이름만으로는 맞추지 않는다", () => {
+    const b = ex({ id: "b", amount: 500_000, date: "2026-11-30", accountHolder: "홍길동" });
+    const r = run([b], [inv({ id: 1, total: 500_000, issueDate: "2026-11-19", counterparty: "예시상사" })]);
+    assert.equal(r.get("b")!.status, "REVIEW");
   });
 });
 
