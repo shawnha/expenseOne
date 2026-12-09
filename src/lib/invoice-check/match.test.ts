@@ -17,8 +17,8 @@ const run = (es: CheckExpense[], is: CheckInvoice[], d = new Map<string, Decisio
 
 describe("이름 맞추기", () => {
   it("예금주의 대표자+상호 표기를 알아본다", () => {
-    assert.ok(namesMatch("유정숙(고고창고)", "고고창고"));
-    assert.ok(namesMatch("김병준 메이비몰댓", "메이비몰댓(maybe more tha"));
+    assert.ok(namesMatch("홍길동(예시창고)", "예시창고"));
+    assert.ok(namesMatch("이몽룡 예시몰댓", "예시몰댓(yesi more tha"));
     assert.ok(namesMatch("트러스트 컴퍼니", "(주)트러스트컴퍼니"));
     assert.ok(namesMatch("에프알엘코리아", "에프알엘코리아주식회사"));
     assert.ok(namesMatch("비앤지인터내셔날(주)", "비앤지인터내셔날(주)본사"));
@@ -30,13 +30,13 @@ describe("이름 맞추기", () => {
     assert.ok(!namesMatch("(주)백상", "(주)백상사"), "2글자 키는 통째로 같을 때만");
     assert.ok(!namesMatch("트러스트 컴퍼니", "킹메이커컴퍼니"), "흔한 말(컴퍼니) 조각으로 맞추지 않는다");
     assert.ok(!namesMatch("에이비 코리아", "주식회사 한아원코리아"), "흔한 말(코리아) 조각으로 맞추지 않는다");
-    assert.ok(!namesMatch("김병준 스튜디오", "메이 스튜디오"));
+    assert.ok(!namesMatch("이몽룡 스튜디오", "메이 스튜디오"));
   });
   it("개인 계좌", () => {
     assert.ok(looksPersonal("빙근희"));
     assert.ok(looksPersonal("김정아"));
     assert.ok(!looksPersonal("삼성화재"));
-    assert.ok(!looksPersonal("유정숙(고고창고)"));
+    assert.ok(!looksPersonal("홍길동(예시창고)"));
   });
 });
 
