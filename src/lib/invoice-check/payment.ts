@@ -66,6 +66,20 @@ export function bankNameMatches(bank: string | null, name: string | null): boole
   return namesMatch(bank, name) || (stripped.length >= 2 && stripped !== bank && namesMatch(stripped, name));
 }
 
+/**
+ * 개인 이름 한 글자 오타(예금주를 손으로 적다 «재»를 «제»로) — 둘 다 한글 2~4글자, 성(첫 글자)이 같고 같은 길이에서 한 글자만 다르다.
+ * 금액이 정확히 같고 승인 무렵(LIKELY_DAYS)일 때만 쓴다.
+ */
+export function personalNameTypo(bank: string | null, name: string | null): boolean {
+  if (!bank || !name) return false;
+  const a = bank.replace(BANK_PREFIX, "").trim();
+  const b = name.trim();
+  if (!/^[가-힣]{2,4}$/.test(a) || !/^[가-힣]{2,4}$/.test(b) || a.length !== b.length || a === b || a[0] !== b[0]) return false;
+  let diff = 0;
+  for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) diff++;
+  return diff === 1 && a.length >= 3;
+}
+
 export function matchPayments(targets: PayTarget[], outs: BankOut[]): Map<string, PayResult> {
   const res = new Map<string, PayResult>();
   const used = new Set<string>();
@@ -102,6 +116,16 @@ export function matchPayments(targets: PayTarget[], outs: BankOut[]): Map<string
   for (const { t, o } of pairs) {
     if (res.has(t.key) || used.has(o.id)) continue;
     done(t, "PAID", [o], sum(t.parts));
+  }
+
+  // 2-1) 개인 이름 한 글자 오타 + 금액 정확히 같음 + 승인 무렵 — 같은 금액을 기다리는 다른 건이 없을 때만
+  for (const t of open()) {
+    if (part.has(t.key) || t.parts.length !== 1) continue;
+    const want = t.parts[0];
+    const hits = pool.filter((o) => near(t, o) && o.amount === want && gap(o.date, t.refDate) <= LIKELY_DAYS
+      && t.names.some((n) => personalNameTypo(o.counterparty, n)));
+    const rivals = open().filter((x) => x !== t && x.entityCode === t.entityCode && sum(x.parts) === want);
+    if (hits.length === 1 && rivals.length === 0) done(t, "PAID", hits, want);
   }
 
   // 3) 선금·잔금으로 나눠 보낸 것

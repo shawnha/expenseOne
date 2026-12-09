@@ -1,7 +1,7 @@
 /** 입금 여부 단위 테스트. 이름·금액은 모두 지어낸 값. */
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { bankNameMatches, matchPayments, type BankOut, type PayTarget } from "./payment";
+import { bankNameMatches, matchPayments, personalNameTypo, type BankOut, type PayTarget } from "./payment";
 
 let n = 0;
 const out = (date: string, amount: number, counterparty: string, p: Partial<BankOut> = {}): BankOut => ({
@@ -50,7 +50,8 @@ describe("입금 여부", () => {
   });
   it("금액만 같으면 확인 필요, 같은 금액을 기다리는 건이 둘이면 아님", () => {
     const o = [out("2026-11-16", 335_000, "기업강일곱")];
-    assert.deepEqual(state([tgt("a", 335_000, "강칠곱", "2026-11-16")], o), { a: "LIKELY" });
+    assert.deepEqual(state([tgt("a", 335_000, "박칠곱", "2026-11-16")], o), { a: "LIKELY" }, "성이 다르면 확인 필요");
+    assert.deepEqual(state([tgt("a", 335_000, "강칠곱", "2026-11-16")], o), { a: "PAID" }, "성이 같고 한 글자 오타면 입금됨");
     assert.deepEqual(state([tgt("a", 335_000, "강칠곱", "2026-11-16"), tgt("b", 335_000, "홍길동", "2026-11-16")], o), { a: "NONE", b: "NONE" });
   });
   it("같은 거래처 계산서 두 장을 한 번에", () => {
@@ -59,5 +60,20 @@ describe("입금 여부", () => {
   });
   it("다른 법인 출금은 쓰지 않는다", () => {
     assert.deepEqual(state([tgt("a", 1_000, "오여덟", "2026-11-11")], [out("2026-11-11", 1_000, "카카오여덟", { entityCode: "HOK" })]), { a: "NONE" });
+  });
+});
+
+describe("개인 이름 한 글자 오타", () => {
+  it("성이 같고 한 글자만 다르면 같은 사람으로 본다", () => {
+    assert.ok(personalNameTypo("기업홍길동", "홍길둥"));
+    assert.ok(!personalNameTypo("기업홍길동", "김길동"), "성이 다르면 아님");
+    assert.ok(!personalNameTypo("기업홍길동", "홍길"), "길이가 다르면 아님");
+    assert.ok(!personalNameTypo("기업홍길동", "홍갈둥"), "두 글자 다르면 아님");
+    assert.ok(!personalNameTypo("기업홍길", "홍길이"), "두 글자 이름은 아님");
+    assert.ok(!personalNameTypo("주식회사 예시", "홍길동"));
+  });
+  it("금액이 같고 승인 무렵이면 입금됨", () => {
+    const r = matchPayments([tgt("e", 335_000, "홍길둥", "2026-11-16", { allowLikely: true })], [out("2026-11-16", 335_000, "기업홍길동")]);
+    assert.equal(r.get("e")!.state, "PAID");
   });
 });
