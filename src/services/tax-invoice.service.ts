@@ -4,10 +4,11 @@ import { db } from "@/lib/db";
 import { users } from "@/lib/db/schema";
 import { taxInvoiceRequests, type TaxInvoiceRequestRow } from "@/lib/db/schema-tax-invoice";
 import {
-  findHometaxMatch,
+  checkIssuedInvoices,
   issuerName,
   summarizeItems,
-  type HometaxInvoiceRef,
+  type IssuedCheckInvoice,
+  type IssuedCheckState,
   type TaxInvoiceStatus,
 } from "@/lib/tax-invoice";
 import type { CreateTaxInvoiceInput, UpdateTaxInvoiceInput } from "@/lib/validations/tax-invoice";
@@ -56,11 +57,25 @@ export interface TaxInvoiceView {
   cancelledAt: string | null;
   cancelReason: string | null;
   createdAt: string;
-  /** 발행 대기인데 홈택스에 같은 계산서가 보이면(관리자 화면 전용). */
-  hometaxMatch: HometaxInvoiceRef | null;
+  /**
+   * 홈택스에 실제로 나간 매출 계산서와 맞춰 본 결과(관리자 화면 전용, 취소 건은 null).
+   * 여러 요청을 한 장에 묶어 발행한 것도 찾는다. ERP 를 못 읽으면 unavailable.
+   */
+  hometaxCheck: HometaxCheckView | null;
   /** 이 사람이 고치거나 취소할 수 있나(발행 대기 + 본인 또는 관리자). */
   canEdit: boolean;
   attachments: TaxInvoiceAttachment[];
+}
+
+export interface HometaxCheckView {
+  state: IssuedCheckState | "UNAVAILABLE";
+  issueDate: string | null;
+  total: number | null;
+  /** 같은 계산서에 함께 들어간 요청 수(자기 포함) */
+  groupCount: number;
+  /** 함께 들어간 요청들의 합계 */
+  groupTotal: number;
+  supplyDiff: boolean;
 }
 
 const iso = (v: Date | string | null) => (v == null ? null : new Date(v).toISOString());
@@ -218,9 +233,33 @@ export async function listTaxInvoiceRequests(actor: Actor): Promise<TaxInvoiceVi
     .limit(300);
 
   const [hometax, attachments] = await Promise.all([
-    actor.role === "ADMIN" ? loadHometaxCandidates(rows.map((x) => x.r)) : [],
+    actor.role === "ADMIN" ? loadHometaxCandidates(rows.map((x) => x.r)) : null,
     listTaxInvoiceAttachments(rows.map(({ r }) => r.id)),
   ]);
+  const checks = hometax
+    ? checkIssuedInvoices(
+        rows.map(({ r }) => ({
+          id: r.id, issuerCode: r.issuerCode, bizNo: r.buyerBizNo, supply: r.supplyAmount,
+          total: r.supplyAmount + r.vatAmount, supplyDate: r.supplyDate, status: r.status as TaxInvoiceStatus,
+        })),
+        hometax,
+      )
+    : null;
+  const totalOf = new Map(rows.map(({ r }) => [r.id, r.supplyAmount + r.vatAmount]));
+  const hometaxCheckOf = (r: TaxInvoiceRequestRow): HometaxCheckView | null => {
+    if (actor.role !== "ADMIN" || r.status === "CANCELLED") return null;
+    if (!checks) return { state: "UNAVAILABLE", issueDate: null, total: null, groupCount: 0, groupTotal: 0, supplyDiff: false };
+    const c = checks.get(r.id);
+    if (!c) return null;
+    return {
+      state: c.state,
+      issueDate: c.invoice?.issueDate ?? null,
+      total: c.invoice?.total ?? null,
+      groupCount: c.groupIds.length,
+      groupTotal: c.groupIds.reduce((s, id) => s + (totalOf.get(id) ?? 0), 0),
+      supplyDiff: c.supplyDiff,
+    };
+  };
 
   return rows.map(({ r, requestedByName, issuedByName }) => {
     const total = r.supplyAmount + r.vatAmount;
@@ -250,13 +289,7 @@ export async function listTaxInvoiceRequests(actor: Actor): Promise<TaxInvoiceVi
       cancelledAt: iso(r.cancelledAt),
       cancelReason: r.cancelReason,
       createdAt: iso(r.createdAt)!,
-      hometaxMatch:
-        r.status === "REQUESTED"
-          ? findHometaxMatch(
-              { issuerCode: r.issuerCode, bizNo: r.buyerBizNo, total, supplyDate: r.supplyDate },
-              hometax,
-            )
-          : null,
+      hometaxCheck: hometaxCheckOf(r),
       canEdit: r.status === "REQUESTED" && (actor.role === "ADMIN" || r.requestedById === actor.id),
       attachments: attachments.get(r.id) ?? [],
     };
@@ -271,15 +304,18 @@ export async function getTaxInvoiceRequest(actor: Actor, id: string) {
   return row;
 }
 
-/** 발행 대기 요청들의 사업자번호로 ERP 홈택스 매출 계산서를 한 번에 가져온다. */
-async function loadHometaxCandidates(rows: TaxInvoiceRequestRow[]): Promise<HometaxInvoiceRef[]> {
-  const pending = rows.filter((r) => r.status === "REQUESTED");
-  if (pending.length === 0) return [];
-  const bizNos = [...new Set(pending.map((r) => r.buyerBizNo))];
-  const minDate = pending.map((r) => r.supplyDate).sort()[0];
+/**
+ * 취소되지 않은 요청들의 사업자번호로 ERP 홈택스 매출 계산서를 한 번에 가져온다(취소 계산서 포함 — 짝을 지운다).
+ * 읽지 못하면 null — 빈 배열로 돌리면 전부 「아직 없음」으로 보여 틀린 결론이 된다.
+ */
+async function loadHometaxCandidates(rows: TaxInvoiceRequestRow[]): Promise<IssuedCheckInvoice[] | null> {
+  const live = rows.filter((r) => r.status !== "CANCELLED");
+  if (live.length === 0) return [];
+  const bizNos = [...new Set(live.map((r) => r.buyerBizNo))];
+  const minDate = live.map((r) => r.supplyDate).sort()[0];
   try {
-    const found = await db.execute<{ issue_date: string; total: string; biz_no: string; entity_code: string }>(sql`
-      SELECT i.issue_date::text AS issue_date, i.total::text AS total,
+    const found = await db.execute<{ id: string; doc: string | null; issue_date: string; amount: string; total: string; biz_no: string; entity_code: string }>(sql`
+      SELECT i.id::text AS id, i.document_no AS doc, i.issue_date::text AS issue_date, i.amount::text AS amount, i.total::text AS total,
              regexp_replace(coalesce(i.counterparty_biz_no, ''), '[^0-9]', '', 'g') AS biz_no, i.entity_code
         FROM hanahone_erp.invoices i
        WHERE i.direction = 'sales' AND i.source_kind = 'tax_invoice' AND i.status <> 'cancelled'
@@ -288,17 +324,19 @@ async function loadHometaxCandidates(rows: TaxInvoiceRequestRow[]): Promise<Home
            bizNos.map((b) => sql`${b}`),
            sql`, `,
          )})
-       LIMIT 2000`);
+       ORDER BY i.issue_date, i.id
+       LIMIT 5000`);
     return [...found].map((f) => ({
+      key: f.doc ?? `erp:${f.id}`,
       issueDate: f.issue_date,
+      supply: Math.round(Number(f.amount)),
       total: Math.round(Number(f.total)),
       bizNo: f.biz_no,
       issuerCode: f.entity_code,
     }));
   } catch (err) {
-    // ERP 표를 못 읽어도 목록은 떠야 한다 — 대조 힌트만 빠진다.
     console.error("[TaxInvoice] 홈택스 대조 실패:", err);
-    return [];
+    return null;
   }
 }
 

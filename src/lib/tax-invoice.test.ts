@@ -6,6 +6,7 @@ import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import {
   bizNoDigits,
+  checkIssuedInvoices,
   findHometaxMatch,
   formatBizNo,
   isValidBizNoChecksum,
@@ -64,5 +65,57 @@ describe("issueDeadline / issuerName", () => {
   it("법인 이름", () => {
     assert.equal(issuerName("HOW"), "한아원홀세일");
     assert.equal(issuerName("XXX"), "XXX");
+  });
+});
+
+describe("checkIssuedInvoices — 발행 확인", () => {
+  const req = (id: string, total: number, supplyDate: string, status: "REQUESTED" | "ISSUED" | "CANCELLED" = "ISSUED", bizNo = "1111111119") =>
+    ({ id, issuerCode: "HOK", bizNo, supply: Math.round(total / 1.1), total, supplyDate, status });
+  const inv = (key: string, total: number, issueDate: string, bizNo = "1111111119", supply = Math.round(total / 1.1)) =>
+    ({ key, issuerCode: "HOK", bizNo, issueDate, supply, total });
+
+  it("합계가 같은 한 장", () => {
+    const r = checkIssuedInvoices([req("a", 110_000, "2026-11-06")], [inv("x", 110_000, "2026-11-30")]);
+    assert.equal(r.get("a")!.state, "MATCHED");
+  });
+  it("요청 네 건을 한 장에 묶어 발행", () => {
+    const rs = [req("a", 30_000, "2026-11-09"), req("b", 20_000, "2026-11-26"), req("c", 30_000, "2026-11-27"), req("d", 90_000, "2026-11-30")];
+    const r = checkIssuedInvoices(rs, [inv("x", 170_000, "2026-11-30")]);
+    for (const id of ["a", "b", "c", "d"]) {
+      assert.equal(r.get(id)!.state, "GROUPED");
+      assert.deepEqual(r.get(id)!.groupIds.sort(), ["a", "b", "c", "d"]);
+    }
+  });
+  it("한 장이 한 건과 같으면 그 건만 맞고, 다른 건은 묶음으로 쓰지 않는다", () => {
+    const r = checkIssuedInvoices([req("a", 50_000, "2026-11-01"), req("b", 50_000, "2026-11-02")], [inv("x", 50_000, "2026-11-30")]);
+    assert.equal(r.get("a")!.state, "MATCHED");
+    assert.equal(r.get("b")!.state, "NOT_FOUND");
+  });
+  it("묶음 조합이 둘 이상이면 정하지 않는다", () => {
+    const rs = [req("a", 10_000, "2026-11-01"), req("b", 20_000, "2026-11-02"), req("c", 30_000, "2026-11-03")];
+    const r = checkIssuedInvoices(rs, [inv("x", 30_000 + 0, "2026-11-30")]);
+    // c 한 건과 같아 c 가 맞고, a+b 는 남은 계산서가 없다
+    assert.equal(r.get("c")!.state, "MATCHED");
+    const r2 = checkIssuedInvoices([req("a", 10_000, "2026-11-01"), req("b", 20_000, "2026-11-02"), req("c", 10_000, "2026-11-03"), req("d", 20_000, "2026-11-04")],
+      [inv("x", 30_000, "2026-11-30")]);
+    assert.equal(r2.get("a")!.state, "AMOUNT_DIFF");
+  });
+  it("합계가 다르면 차이, 다른 거래처·기간 밖·취소 계산서는 쓰지 않는다", () => {
+    const r = checkIssuedInvoices([req("a", 110_000, "2026-11-06"), req("b", 110_000, "2026-11-06", "ISSUED", "2222222227")], [
+      inv("x", 100_000, "2026-11-30"),
+      inv("y", 110_000, "2027-03-01", "2222222227"),
+      inv("z", 110_000, "2026-11-10", "2222222227"),
+      inv("z-", -110_000, "2026-11-12", "2222222227"),
+    ]);
+    assert.equal(r.get("a")!.state, "AMOUNT_DIFF");
+    assert.equal(r.get("b")!.state, "NOT_FOUND");
+  });
+  it("공급가가 다르면 표시한다", () => {
+    const r = checkIssuedInvoices([req("a", 110_000, "2026-11-06")], [inv("x", 110_000, "2026-11-30", "1111111119", 99_000)]);
+    assert.equal(r.get("a")!.supplyDiff, true);
+  });
+  it("취소된 요청은 대조하지 않는다", () => {
+    const r = checkIssuedInvoices([req("a", 110_000, "2026-11-06", "CANCELLED")], [inv("x", 110_000, "2026-11-30")]);
+    assert.equal(r.has("a"), false);
   });
 });
