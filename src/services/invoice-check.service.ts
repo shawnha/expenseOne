@@ -19,6 +19,7 @@ import {
   WINDOW_AFTER_DAYS,
   WINDOW_BEFORE_DAYS,
   cancelCredits,
+  originalDocNoOf,
   matchInvoices,
   type CheckExpense,
   type CheckInvoice,
@@ -162,19 +163,21 @@ async function loadExpenses(from: string, to: string, companySlugs: string[], st
 
 type InvoiceDbRow = {
   id: string; entity_code: string; issue_date: string; counterparty: string | null; biz_no: string | null;
-  document_no: string | null; amount: string; total: string;
+  document_no: string | null; amount: string; total: string; note?: string | null;
 };
 
 const toInvoice = (r: InvoiceDbRow): CheckInvoice & InvoiceRef => ({
   id: Number(r.id), entityCode: r.entity_code, issueDate: r.issue_date, counterparty: r.counterparty,
   bizNo: digits(r.biz_no) || null, documentNo: r.document_no, supply: num(r.amount), total: num(r.total),
+  originalDocNo: num(r.total) < 0 ? originalDocNoOf(r.note) : null,
 });
 
 async function loadInvoices(entityCodes: string[], from: string, to: string) {
   if (entityCodes.length === 0) return [];
   const rows = await db.execute<InvoiceDbRow>(sql`
     SELECT i.id::text AS id, i.entity_code, i.issue_date::text AS issue_date, i.counterparty,
-           i.counterparty_biz_no AS biz_no, i.document_no, i.amount::text AS amount, i.total::text AS total
+           i.counterparty_biz_no AS biz_no, i.document_no, i.amount::text AS amount, i.total::text AS total,
+           CASE WHEN i.total < 0 THEN i.raw_data->'mcp'->>'note' END AS note
       FROM hanahone_erp.invoices i
      WHERE i.direction = 'purchase' AND i.source_kind = 'tax_invoice' AND i.status <> 'cancelled'
        AND i.entity_code IN (${sql.join(entityCodes.map((c) => sql`${c}`), sql`, `)})
@@ -322,6 +325,13 @@ export async function getInvoiceCheck(params: { month: string; companySlugs: str
   ]);
   const { decisions, meta, snapshots } = await loadDecisions(expenseRows.map((e) => e.id));
 
+  // 같은 계좌의 다른 예금주 표기 — 대표자 이름만 적은 건도 상호가 적힌 건과 같은 상대방으로 본다
+  const holdersByAcct = new Map<string, Set<string>>();
+  for (const e of [...expenseRows, ...pendingRows]) {
+    const a = digits(e.account_number);
+    if (a.length < 6 || !e.account_holder) continue;
+    holdersByAcct.set(a, (holdersByAcct.get(a) ?? new Set()).add(e.account_holder));
+  }
   const toCheck = (e: ExpenseRow): CheckExpense => ({
     id: e.id,
     entityCode: COMPANY_ENTITY[e.slug] ?? null,
@@ -329,6 +339,7 @@ export async function getInvoiceCheck(params: { month: string; companySlugs: str
     fullAmount: e.full_amount ?? undefined,
     date: e.date,
     accountHolder: e.account_holder,
+    holderAliases: [...(holdersByAcct.get(digits(e.account_number)) ?? [])].filter((h) => h !== e.account_holder),
     knownBizNos: [
       ...(e.settlement_biz_no ? [digits(e.settlement_biz_no)] : []),
       ...(learned.get(digits(e.account_number)) ?? []),

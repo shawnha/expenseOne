@@ -38,6 +38,8 @@ export interface CheckExpense {
   accountHolder: string | null;
   /** 알고 있는 상대방 사업자번호(숫자 10자리) — 브랜드 정산 biz_no, 같은 계좌로 전에 확정한 번호. */
   knownBizNos: string[];
+  /** 같은 계좌로 받은 다른 입금요청의 예금주 표기 — 「권용석」「권용석(상호)」처럼 건마다 다르게 적는다. */
+  holderAliases?: string[];
 }
 
 export interface CheckInvoice {
@@ -51,6 +53,10 @@ export interface CheckInvoice {
   /** 공급가액 */
   supply: number;
   total: number;
+  /** 홈택스 승인번호 */
+  documentNo?: string | null;
+  /** 수정 계산서가 적어 둔 당초 승인번호 — 마이너스 계산서가 지울 원본을 정확히 가리킨다. */
+  originalDocNo?: string | null;
 }
 
 export type Decision =
@@ -153,13 +159,20 @@ function inWindow(e: CheckExpense, inv: CheckInvoice): boolean {
 
 function sameParty(e: CheckExpense, inv: CheckInvoice): boolean {
   if (inv.bizNo && e.knownBizNos.includes(inv.bizNo)) return true;
-  return namesMatch(e.accountHolder, inv.counterparty);
+  return [e.accountHolder, ...(e.holderAliases ?? [])].some((h) => namesMatch(h, inv.counterparty));
 }
 
 // --- 수정 계산서 정리 ---------------------------------------------------------------------
 
+/** 수정 계산서 비고의 「당초 승인번호 (20261208-…)」 */
+export function originalDocNoOf(note: string | null | undefined): string | null {
+  const m = /당초\s*승인번호\s*\(?\s*([0-9]{8}-[0-9A-Za-z]{8}-[0-9A-Za-z]{8})/.exec(note ?? "");
+  return m ? m[1] : null;
+}
+
 /**
- * 마이너스 계산서를 같은 법인·같은 상대방(사업자번호, 없으면 이름)·같은 절대금액의 앞선 계산서와 함께 뺀다.
+ * 마이너스 계산서가 당초 승인번호를 적어 뒀으면 그 원본을 지운다(재발행분이 원본보다 앞 날짜일 수 있다).
+ * 없으면 같은 법인·같은 상대방(사업자번호, 없으면 이름)·같은 절대금액의 앞선 계산서와 함께 뺀다.
  * 짝이 없는 마이너스(일부 감액)는 자동 대조에서만 뺀다.
  */
 export function cancelCredits(invoices: CheckInvoice[]): CheckInvoice[] {
@@ -168,7 +181,10 @@ export function cancelCredits(invoices: CheckInvoice[]): CheckInvoice[] {
   for (const neg of sorted) {
     if (neg.total >= 0) continue;
     removed.add(neg.id);
-    const target = sorted
+    const byRef = neg.originalDocNo
+      ? sorted.find((p) => p.documentNo === neg.originalDocNo && p.total === -neg.total && p.entityCode === neg.entityCode && !removed.has(p.id))
+      : undefined;
+    const target = byRef ?? sorted
       .filter(
         (p) =>
           p.total === -neg.total &&
