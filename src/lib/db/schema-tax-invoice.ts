@@ -6,6 +6,12 @@ import { expenseSchema, users } from "./schema";
  * tax_invoice_requests — 매출 세금계산서 발행 요청(drizzle/0026). **비용이 아니다** — expenses 와 따로 산다.
  * issuerCode = ERP entities.code(HOW 홀세일 등). 관리자가 홈택스에서 발행한 뒤 ISSUED 로 닫는다.
  * RLS 켜짐 + anon/authenticated 권한 없음 — 서버(postgres 롤)만 읽고 쓴다.
+ *
+ * ⚠️ ERP 일괄 발행(⑤ 결선 계약 2026-12-09 §3.1)이 정의자 함수로 이 열들을 **직접 읽는다**:
+ *   id, issuer_code, buyer_biz_no, buyer_name, buyer_ceo, buyer_email, buyer_address, items, supply_amount,
+ *   vat_amount, supply_date, charge_type, erp_sales_date, erp_document_no, memo, status, issued_at,
+ *   cancelled_at, created_at, updated_at (+ 첨부 request_id, file_hash).
+ *   이름·뜻을 바꾸기 전에 ERP 에 먼저 알린다. 내용을 바꾸는 모든 경로는 updated_at = now() 를 쓴다(버전).
  */
 export const taxInvoiceRequests = expenseSchema.table(
   "tax_invoice_requests",

@@ -11,6 +11,13 @@ import {
   type IssuedCheckState,
   type TaxInvoiceStatus,
 } from "@/lib/tax-invoice";
+import {
+  erpLinkEnabled,
+  manualCheckReason,
+  parseErpStatusRows,
+  type ErpEoStatus,
+  type ManualAction,
+} from "@/lib/tax-invoice-erp";
 import type { CreateTaxInvoiceInput, UpdateTaxInvoiceInput } from "@/lib/validations/tax-invoice";
 import type { TaxInvoiceAttachment } from "@/lib/tax-invoice-attachments";
 import { listTaxInvoiceAttachments, writeTaxInvoiceWithAttachments } from "./tax-invoice-attachments.service";
@@ -65,6 +72,8 @@ export interface TaxInvoiceView {
   /** 이 사람이 고치거나 취소할 수 있나(발행 대기 + 본인 또는 관리자). */
   canEdit: boolean;
   attachments: TaxInvoiceAttachment[];
+  /** ERP 일괄 발행 상태(ERP_EO_LINK=on 일 때만). 못 읽으면 "unavailable" — 0건처럼 보이지 않게. */
+  erp: ErpEoStatus | "unavailable" | null;
 }
 
 export interface HometaxCheckView {
@@ -111,6 +120,44 @@ function toColumns(input: CreateTaxInvoiceInput) {
   };
 }
 
+// --- ERP 일괄 발행 연계(⑤ 결선 계약 §3.5·§3.6) -----------------------------------------
+
+type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
+
+/**
+ * 발행 완료·수정·취소 트랜잭션의 **첫 문장**. ERP 함수가 같은 요청 잠금(advisory xact lock)을 잡고,
+ * ERP 가 이미 발행을 호출했을 수 있으면 사유를 돌려준다. 켜져 있는데 함수가 없거나 실패하면 바꾸지 않는다.
+ */
+async function erpManualCheck(tx: Tx, id: string, action: ManualAction) {
+  if (!erpLinkEnabled()) return;
+  let reason: string | null;
+  try {
+    const [row] = await tx.execute<{ reason: unknown }>(
+      sql`SELECT hanahone_erp.erp_tax_invoice_eo_manual_check(${id}::uuid, ${action}) AS reason`,
+    );
+    reason = manualCheckReason(row?.reason);
+  } catch (err) {
+    console.error("[TaxInvoice] ERP 발행 확인 실패:", err);
+    throw new AppError("INTERNAL_ERROR", "ERP 발행 상태를 확인하지 못해 바꾸지 않았습니다. 잠시 후 다시 시도해 주세요.");
+  }
+  if (reason) throw new AppError("VALIDATION_ERROR", reason);
+}
+
+/** 요청별 ERP 상태. 꺼져 있으면 null, 못 읽으면 "unavailable". */
+async function loadErpStatus(ids: string[]): Promise<Map<string, ErpEoStatus> | "unavailable" | null> {
+  if (!erpLinkEnabled()) return null;
+  if (ids.length === 0) return new Map();
+  try {
+    const rows = await db.execute<Record<string, unknown>>(sql`
+      SELECT s.id::text AS id, s.state, s.document_id, s.request_id, s.approved_at::text AS approved_at, s.evidence
+        FROM hanahone_erp.erp_tax_invoice_eo_status(${`{${ids.join(",")}}`}::uuid[]) s`);
+    return parseErpStatusRows([...rows], ids);
+  } catch (err) {
+    console.error("[TaxInvoice] ERP 상태 읽기 실패:", err);
+    return "unavailable";
+  }
+}
+
 // --- 쓰기 -----------------------------------------------------------------------------
 
 export async function createTaxInvoiceRequest(actor: Actor, input: CreateTaxInvoiceInput, files: File[] = []) {
@@ -150,6 +197,7 @@ export async function updateTaxInvoiceRequest(actor: Actor, id: string, input: U
     throw new AppError("VALIDATION_ERROR", "발행 대기 중인 요청만 고칠 수 있습니다.");
   }
   const result = await writeTaxInvoiceWithAttachments(id, files, input.removeAttachmentIds ?? [], async (tx) => {
+    await erpManualCheck(tx, id, "update");
     const [updated] = await tx.update(taxInvoiceRequests).set({ ...toColumns(input), updatedAt: sql`now()` })
       .where(and(eq(taxInvoiceRequests.id, id), eq(taxInvoiceRequests.status, "REQUESTED"))).returning();
     if (!updated) throw new AppError("VALIDATION_ERROR", "그사이 발행되었거나 취소되었습니다. 새로고침해주세요.");
@@ -165,15 +213,19 @@ export async function setTaxInvoiceIssued(actor: Actor, id: string, issued: bool
   if (row.status === "CANCELLED") throw new AppError("VALIDATION_ERROR", "취소된 요청입니다.");
   if ((row.status === "ISSUED") === issued) return row;
 
-  const [updated] = await db
-    .update(taxInvoiceRequests)
-    .set(
-      issued
-        ? { status: "ISSUED", issuedAt: sql`now()`, issuedById: actor.id, updatedAt: sql`now()` }
-        : { status: "REQUESTED", issuedAt: null, issuedById: null, updatedAt: sql`now()` },
-    )
-    .where(and(eq(taxInvoiceRequests.id, id), eq(taxInvoiceRequests.status, issued ? "REQUESTED" : "ISSUED")))
-    .returning();
+  const [updated] = await db.transaction(async (tx) => {
+    // 되돌리기는 막지 않는다(§3.5) — 버전이 바뀌어 ERP 가 스스로 다시 확인한다
+    if (issued) await erpManualCheck(tx, id, "issue");
+    return tx
+      .update(taxInvoiceRequests)
+      .set(
+        issued
+          ? { status: "ISSUED", issuedAt: sql`now()`, issuedById: actor.id, updatedAt: sql`now()` }
+          : { status: "REQUESTED", issuedAt: null, issuedById: null, updatedAt: sql`now()` },
+      )
+      .where(and(eq(taxInvoiceRequests.id, id), eq(taxInvoiceRequests.status, issued ? "REQUESTED" : "ISSUED")))
+      .returning();
+  });
   if (!updated) throw new AppError("VALIDATION_ERROR", "상태가 그사이 바뀌었습니다. 새로고침해주세요.");
 
   if (issued && updated.requestedById && updated.requestedById !== actor.id) {
@@ -198,17 +250,20 @@ export async function cancelTaxInvoiceRequest(actor: Actor, id: string, reason: 
   if (row.status !== "REQUESTED") {
     throw new AppError("VALIDATION_ERROR", "발행 대기 중인 요청만 취소할 수 있습니다.");
   }
-  const [updated] = await db
-    .update(taxInvoiceRequests)
-    .set({
-      status: "CANCELLED",
-      cancelledAt: sql`now()`,
-      cancelledById: actor.id,
-      cancelReason: reason,
-      updatedAt: sql`now()`,
-    })
-    .where(and(eq(taxInvoiceRequests.id, id), eq(taxInvoiceRequests.status, "REQUESTED")))
-    .returning();
+  const [updated] = await db.transaction(async (tx) => {
+    await erpManualCheck(tx, id, "cancel");
+    return tx
+      .update(taxInvoiceRequests)
+      .set({
+        status: "CANCELLED",
+        cancelledAt: sql`now()`,
+        cancelledById: actor.id,
+        cancelReason: reason,
+        updatedAt: sql`now()`,
+      })
+      .where(and(eq(taxInvoiceRequests.id, id), eq(taxInvoiceRequests.status, "REQUESTED")))
+      .returning();
+  });
   if (!updated) throw new AppError("VALIDATION_ERROR", "그사이 발행되었거나 취소되었습니다. 새로고침해주세요.");
   return updated;
 }
@@ -232,9 +287,10 @@ export async function listTaxInvoiceRequests(actor: Actor): Promise<TaxInvoiceVi
     )
     .limit(300);
 
-  const [hometax, attachments] = await Promise.all([
+  const [hometax, attachments, erp] = await Promise.all([
     actor.role === "ADMIN" ? loadHometaxCandidates(rows.map((x) => x.r)) : null,
     listTaxInvoiceAttachments(rows.map(({ r }) => r.id)),
+    loadErpStatus(rows.map(({ r }) => r.id)),
   ]);
   const checks = hometax
     ? checkIssuedInvoices(
@@ -292,6 +348,7 @@ export async function listTaxInvoiceRequests(actor: Actor): Promise<TaxInvoiceVi
       hometaxCheck: hometaxCheckOf(r),
       canEdit: r.status === "REQUESTED" && (actor.role === "ADMIN" || r.requestedById === actor.id),
       attachments: attachments.get(r.id) ?? [],
+      erp: erp === "unavailable" ? "unavailable" : erp?.get(r.id) ?? null,
     };
   });
 }

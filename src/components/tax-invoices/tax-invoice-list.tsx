@@ -26,6 +26,7 @@ import {
   type TaxInvoiceStatus,
 } from "@/lib/tax-invoice";
 import type { TaxInvoiceView } from "@/services/tax-invoice.service";
+import { ERP_EO_CALLED, ERP_EO_STATE_LABEL, evidenceLabel, isClosingWait } from "@/lib/tax-invoice-erp";
 import { TaxInvoiceAttachmentLink } from "./tax-invoice-documents";
 import { taxFetch, todayKST, won } from "./api";
 
@@ -83,6 +84,7 @@ export function TaxInvoiceList({
   const visible = filter === "ALL" ? items : items.filter((i) => i.status === filter);
   const pendingTotal = items.filter((i) => i.status === "REQUESTED").reduce((a, i) => a + i.total, 0);
   const overdue = items.filter((i) => i.status === "REQUESTED" && issueDeadline(i.supplyDate) < todayKST()).length;
+  const closingWait = items.filter((i) => i.erp && i.erp !== "unavailable" && isClosingWait(i.status, i.erp)).length;
   const unverified = items.filter((i) => i.status === "ISSUED" && (i.hometaxCheck?.state === "NOT_FOUND" || i.hometaxCheck?.state === "AMOUNT_DIFF")).length;
 
   return (
@@ -119,6 +121,13 @@ export function TaxInvoiceList({
           {overdue > 0 && (
             <span className="text-[var(--apple-red)]"> · 발행 기한(공급일 다음 달 10일)을 넘긴 건 {overdue}건</span>
           )}
+        </div>
+      )}
+
+      {isAdmin && closingWait > 0 && (
+        <div className="rounded-xl border border-[var(--apple-green)]/20 bg-[var(--apple-green)]/10 p-4 text-footnote text-[var(--apple-label)]">
+          ERP 에서 발행됐고 여기서 닫기만 남은 요청 <strong className="tabular-nums">{closingWait}건</strong>
+          <span className="text-[var(--apple-secondary-label)]"> · 카드의 「발행 완료」를 눌러 닫아 주세요</span>
         </div>
       )}
 
@@ -167,13 +176,19 @@ export function TaxInvoiceList({
         ) : (
           <div className="grid gap-3 lg:grid-cols-2">
             {visible.map((item) => (
-              <RequestCard key={item.id} item={item} isAdmin={isAdmin} focused={item.id === focusId} />
+              <RequestCard key={item.id} item={withErpLock(item)} isAdmin={isAdmin} focused={item.id === focusId} />
             ))}
           </div>
         )}
       </div>
     </div>
   );
+}
+
+/** ERP 가 발행을 호출했을 수 있으면 고치기·취소를 숨긴다(서버도 ERP 확인 함수로 막는다). */
+function withErpLock(item: TaxInvoiceView): TaxInvoiceView {
+  const called = !!item.erp && item.erp !== "unavailable" && ERP_EO_CALLED.includes(item.erp.state);
+  return called && item.canEdit ? { ...item, canEdit: false } : item;
 }
 
 function RequestCard({ item, isAdmin, focused }: { item: TaxInvoiceView; isAdmin: boolean; focused: boolean }) {
@@ -314,6 +329,8 @@ function RequestCard({ item, isAdmin, focused }: { item: TaxInvoiceView; isAdmin
         {item.cancelledAt && ` · ${kstStamp(item.cancelledAt)} 취소${item.cancelReason ? ` (${item.cancelReason})` : ""}`}
       </p>
 
+      {item.erp && <ErpStatusNote item={item} />}
+
       {isAdmin && item.hometaxCheck && <HometaxCheckNote item={item} />}
 
       {(item.canEdit || (isAdmin && item.status !== "CANCELLED")) && (
@@ -426,5 +443,28 @@ function HometaxCheckNote({ item }: { item: TaxInvoiceView }) {
         : <AlertTriangle className={cn("mt-0.5 size-4 shrink-0", tone === "orange" ? "text-[var(--apple-orange)]" : "text-[var(--apple-secondary-label)]")} aria-hidden="true" />}
       <span>{text}</span>
     </div>
+  );
+}
+
+/** ERP 일괄 발행 상태 한 줄. 같은 ERP 문서에 묶인 요청은 각자 같은 증거를 보인다. */
+function ErpStatusNote({ item }: { item: TaxInvoiceView }) {
+  if (item.erp === "unavailable") {
+    return (
+      <p className="flex items-center gap-1.5 text-caption1 text-[var(--apple-secondary-label)]">
+        <AlertTriangle className="size-3.5" aria-hidden="true" />
+        ERP 발행 상태를 읽지 못했습니다.
+      </p>
+    );
+  }
+  const erp = item.erp!;
+  const ev = evidenceLabel(erp.evidence);
+  const closing = isClosingWait(item.status, erp);
+  return (
+    <p className="text-caption1 text-[var(--apple-secondary-label)]">
+      ERP · <span className="font-medium text-[var(--apple-label)]">{ERP_EO_STATE_LABEL[erp.state]}</span>
+      {erp.documentId != null && ` · 문서 ${erp.documentId}`}
+      {ev && ` · ${ev}`}
+      {closing && <span className="text-[var(--apple-green)]"> · 닫기 대기</span>}
+    </p>
   );
 }
