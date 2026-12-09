@@ -38,7 +38,7 @@ export interface CheckExpense {
   accountHolder: string | null;
   /** 알고 있는 상대방 사업자번호(숫자 10자리) — 브랜드 정산 biz_no, 같은 계좌로 전에 확정한 번호. */
   knownBizNos: string[];
-  /** 같은 계좌로 받은 다른 입금요청의 예금주 표기 — 「권용석」「권용석(상호)」처럼 건마다 다르게 적는다. */
+  /** 같은 계좌로 받은 다른 입금요청의 예금주 표기 — 「홍길동」「홍길동(상호)」처럼 건마다 다르게 적는다. */
   holderAliases?: string[];
 }
 
