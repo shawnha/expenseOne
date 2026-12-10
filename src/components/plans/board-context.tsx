@@ -10,11 +10,14 @@ import type { PlanCard } from "@/services/plan.service";
 // ---------------------------------------------------------------------------
 
 export interface DragState {
-  id: string;
-  /** 출발 달 "YYYY-MM" — 같은 달에는 떨어뜨릴 수 없다. */
-  month: string;
-  /** 프로젝트 서랍 안에서는 같은 프로젝트의 달 칸에만 떨어뜨릴 수 있다. */
-  projectId: string;
+  /** 끌고 있는 카드들(선택된 카드를 끌면 선택 전부, 아니면 그 한 장). */
+  ids: string[];
+  /** ids 를 id → true 로 편 것(카드가 자기가 끌리는 중인지 볼 때). */
+  byId: Readonly<Record<string, true>>;
+  /** ids 와 같은 순서의 출발 달 "YYYY-MM" — 끄는 것 중 하나라도 다른 달이면 그 칸이 받는다. */
+  months: string[];
+  /** ids 와 같은 순서의 프로젝트. 프로젝트 서랍 안에서는 같은 프로젝트 카드만 옮겨진다. */
+  projectIds: string[];
 }
 
 export interface PlanBoardActions {
@@ -22,6 +25,19 @@ export interface PlanBoardActions {
   canDrag: boolean;
   dragging: DragState | null;
   setDragging: (state: DragState | null) => void;
+  /** 카드를 끌기 시작할 때. 선택된 카드면 선택 전부를, 아니면 그 한 장을 끈다. 끄는 장수를 돌려준다(0 = 못 끎). */
+  startDrag: (cardId: string) => number;
+  /**
+   * 드롭 → 날짜 휠 창을 띄운다(확인 전에는 아무것도 바뀌지 않는다).
+   * dropProjectId 가 있으면(프로젝트 서랍 칸) 다른 프로젝트 카드는 건너뛴다.
+   */
+  requestMove: (ids: string[], targetMonth: string, dropProjectId?: string) => void;
+  /** 여러 장 선택(데스크톱). */
+  selectedIds: ReadonlySet<string>;
+  /** 선택이 하나라도 있나(카드가 체크박스를 계속 보일지). */
+  hasSelection: boolean;
+  toggleSelect: (cardId: string) => void;
+  clearSelection: () => void;
   /** 카드를 다른 달로. 낙관적으로 먼저 옮기고 PATCH, 실패하면 되돌린다. */
   moveToMonth: (cardId: string, targetMonth: string) => void;
   /** 이전 달(-1) / 다음 달(+1). */
