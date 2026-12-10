@@ -678,26 +678,45 @@ function DepositRequestEditForm({
     [setValue, vatIncluded, freelancerDeduction, calcActive]
   );
 
+  /**
+   * 토글을 눌렀는데 새 금액을 입력하지 않았을 때 쓸 공급가액.
+   * 저장된 금액에 원천징수가 없으면 그 금액을 공급가액으로 본다 — 예전엔 아무것도 안 해서
+   * 「VAT 10% 눌러도 금액이 안 오른다」(2026-12-10 팀원 제보).
+   * 원천징수가 이미 빠진 금액이면 공급가액을 되살릴 수 없으니(3.3% 역산은 원 단위가 어긋남)
+   * 0 을 돌려주고 다시 입력해 달라고 안내한다.
+   */
+  const seedSupply = useCallback((): number => {
+    if (supplyAmount > 0) return supplyAmount;
+    if (expense.hasFreelancerWithholding) return 0;
+    const current = parseInt(amountDisplay.replace(/[^\d]/g, ""), 10);
+    if (!Number.isFinite(current) || current <= 0) return 0;
+    setSupplyAmount(current);
+    return current;
+  }, [supplyAmount, amountDisplay, expense.hasFreelancerWithholding]);
+  const [needSupplyHint, setNeedSupplyHint] = useState(false);
+
   const handleVatToggle = useCallback(
     (checked: boolean) => {
       setVatIncluded(checked);
       setCalcActive(true);
-      // 새 공급가액을 입력하지 않았으면(supplyAmount === 0) 저장된 금액을
-      // 그대로 둔다 — 토글만 껐다 켜도 3.3%가 또 빠지던 문제.
-      if (supplyAmount <= 0) return;
-      setValue("amount", calcDepositAmount(supplyAmount, "KRW", checked, freelancerDeduction), { shouldValidate: true });
+      const supply = seedSupply();
+      setNeedSupplyHint(supply <= 0);
+      if (supply <= 0) return;
+      setValue("amount", calcDepositAmount(supply, "KRW", checked, freelancerDeduction), { shouldValidate: true });
     },
-    [setValue, supplyAmount, freelancerDeduction]
+    [setValue, seedSupply, freelancerDeduction]
   );
 
   const handleFreelancerToggle = useCallback(
     (checked: boolean) => {
       setFreelancerDeduction(checked);
       setCalcActive(true);
-      if (supplyAmount <= 0) return;
-      setValue("amount", calcDepositAmount(supplyAmount, "KRW", vatIncluded, checked), { shouldValidate: true });
+      const supply = seedSupply();
+      setNeedSupplyHint(supply <= 0);
+      if (supply <= 0) return;
+      setValue("amount", calcDepositAmount(supply, "KRW", vatIncluded, checked), { shouldValidate: true });
     },
-    [setValue, supplyAmount, vatIncluded]
+    [setValue, seedSupply, vatIncluded]
   );
 
   const handleDocumentTypeChange = useCallback(
@@ -769,7 +788,9 @@ function DepositRequestEditForm({
         if (dirtyFields.isUrgent) approvedPatch.isUrgent = data.isUrgent;
         if (dirtyFields.dueDate) approvedPatch.dueDate = data.dueDate ? formatDateISO(data.dueDate) : null;
         // 외화 건은 amount를 보내지 않는다(아래 일반 경로와 같은 이유).
-        if (dirtyFields.amount && !isForeignCurrency) approvedPatch.amount = data.amount;
+        // 금액은 setValue(shouldDirty 없음)로 넣어 dirtyFields 에 안 잡힌다 — 처음 값과 직접 견준다.
+        // (예전엔 dirtyFields.amount 를 봐서 승인된 건의 금액 수정·VAT 토글이 저장되지 않았다)
+        if (!isForeignCurrency && data.amount !== expense.amount) approvedPatch.amount = data.amount;
         if (dirtyFields.bankName) approvedPatch.bankName = data.bankName;
         if (dirtyFields.accountHolder) approvedPatch.accountHolder = data.accountHolder;
         if (dirtyFields.accountNumber) approvedPatch.accountNumber = data.accountNumber;
@@ -982,6 +1003,11 @@ function DepositRequestEditForm({
                   </label>
                 </div>
 
+                {needSupplyHint && supplyAmount <= 0 && (
+                  <p className="mt-1 text-[12px] text-[var(--apple-orange)] break-keep">
+                    저장된 금액은 원천징수가 이미 빠진 금액이라 공급가액을 알 수 없어요. 금액 칸에 공급가액을 다시 넣으면 계산돼요.
+                  </p>
+                )}
                 {/* 금액 내역 — 토글을 실제로 건드려 계산기를 켰을 때만 보여준다.
                     저장된 금액은 이미 최종값이라, 열자마자 공급가액/실지급액을
                     그리면 있지도 않은 차감 내역을 보여주게 된다. */}
