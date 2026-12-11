@@ -51,7 +51,8 @@ const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/;
  */
 export function planPrefillFromOcr(list: OcrFields[]): PlanEvidencePrefill {
   const combined: CombinedAmountSuggestion | null = combineAmountSuggestions(list);
-  const amount = combined && combined.total > 0 && combined.total <= PLAN_AMOUNT_MAX ? combined.total : null;
+  // 종류가 섞인 서류 합계(confident=false)는 넣지 않는다 — 같은 거래 서류를 겹쳐 더했을 수 있다
+  const amount = combined && combined.confident && combined.total > 0 && combined.total <= PLAN_AMOUNT_MAX ? combined.total : null;
   const vendorName = list.map((f) => f.merchantName?.trim()).find((v): v is string => !!v) ?? null;
   const date = list.map((f) => f.date).find((d): d is string => !!d && ISO_DATE.test(d)) ?? null;
   return { amount, amountCount: amount != null ? (combined?.count ?? 0) : 0, vendorName, date };
