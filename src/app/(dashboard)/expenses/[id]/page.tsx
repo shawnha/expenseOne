@@ -27,6 +27,9 @@ import { Breadcrumb } from "@/components/layout/breadcrumb";
 import { CancelExpenseButton } from "@/components/expenses/cancel-expense-button";
 import { RequestRemainingButton } from "@/components/expenses/request-remaining-button";
 import { ApproveRemainingButton } from "@/components/expenses/approve-remaining-button";
+import { CloseRemainingButton } from "@/components/expenses/close-remaining-button";
+import { LegBankText } from "@/components/expenses/prepaid-leg-bank";
+import { getPrepaidLegs } from "@/services/prepaid-legs.service";
 import { AdminApproveReject } from "@/components/expenses/admin-approve-reject";
 import { RevertApprovalButton } from "@/components/expenses/revert-approval-button";
 import { AdminQuickEditButton } from "@/components/expenses/admin-quick-edit-button";
@@ -275,6 +278,11 @@ export default async function ExpenseDetailPage({
   // 「(30%)」 꼬리. 금액으로 정한 건은 붙이지 않는다 — 환산 비율은 정확한 값이 아니다.
   const prePaidPctText = prePaid?.percentage != null ? ` (${prePaid.percentage}%)` : "";
   const remainingPctText = prePaid?.percentage != null ? ` (${100 - prePaid.percentage}%)` : "";
+  // 선금·잔금이 은행에서 실제로 나갔는지(ERP 은행 기록). undefined = 안 봄, null = ERP 를 못 읽음.
+  const legsMap = isPartialPrePaid && expense.status === "APPROVED" && expense.currency === "KRW"
+    ? await getPrepaidLegs([expense.id]) : undefined;
+  const legs = legsMap === undefined ? undefined : legsMap === null ? null : legsMap.get(expense.id);
+  const balancePaidByBank = legs?.balance.state === "PAID";
 
   // 단계별로 히어로에 들어갈 금액이 바뀐다. 그러지 않으면 후지급 차례에서
   // 똑같은 혼란(총액을 보고 전액 송금)이 반복된다.
@@ -458,15 +466,37 @@ export default async function ExpenseDetailPage({
           (isAdmin && expense.remainingPaymentRequested) ? (
             <div className="mb-5 flex flex-col gap-3 rounded-2xl border border-[rgba(255,149,0,0.35)] bg-[rgba(255,149,0,0.08)] p-4 sm:flex-row sm:items-center">
               <BellRing className="size-5 shrink-0 text-[var(--apple-orange)]" aria-hidden="true" />
-              <p className="flex-1 text-sm font-medium text-[var(--apple-label)]">
-                후지급 요청이 들어왔습니다 · 잔금 {formatAmount(remainingAmount)}원 송금 후 승인
-              </p>
+              <div className="flex-1">
+                <p className="text-sm font-medium text-[var(--apple-label)]">
+                  후지급 요청이 들어왔습니다 · 잔금 {formatAmount(remainingAmount)}원 송금 후 승인
+                </p>
+                {legs !== undefined && (
+                  <p className="mt-0.5 text-[12px]">잔금 <LegBankText leg={legs === null ? null : legs?.balance} asOf={legs?.bankAsOf} /></p>
+                )}
+              </div>
               <ApproveRemainingButton
                 expenseId={expense.id}
                 remainingAmount={remainingAmount}
                 expenseTitle={expense.title}
                 accountHolder={expense.accountHolder}
                 className="h-10 w-full px-6 sm:w-auto"
+              />
+            </div>
+          ) : isAdmin && !isOwner && !expense.remainingPaymentRequested ? (
+            <div className="mb-5 flex flex-col gap-3 rounded-2xl border border-[rgba(0,0,0,0.08)] bg-[rgba(0,0,0,0.03)] p-4 dark:border-[rgba(255,255,255,0.1)] dark:bg-[rgba(255,255,255,0.05)] sm:flex-row sm:items-center">
+              <div className="flex-1">
+                <p className="text-sm font-medium text-[var(--apple-label)]">
+                  잔금 {formatAmount(remainingAmount)}원 · 작성자 후지급 요청 전
+                </p>
+                {legs !== undefined && (
+                  <p className="mt-0.5 text-[12px]">잔금 <LegBankText leg={legs === null ? null : legs?.balance} asOf={legs?.bankAsOf} /></p>
+                )}
+              </div>
+              <CloseRemainingButton
+                expenseId={expense.id}
+                remainingAmount={remainingAmount}
+                bankDate={legs?.balance.state === "PAID" ? legs.balance.date : null}
+                className="h-10 w-full px-5 sm:w-auto"
               />
             </div>
           ) : isOwner && !expense.remainingPaymentRequested ? (
@@ -569,14 +599,17 @@ export default async function ExpenseDetailPage({
                     )}
                     선지급금{prePaidPctText}
                     <span className="ml-1.5 text-[var(--apple-tertiary-label)]">
-                      {expense.status === "APPROVED" ? "지급완료" : "승인 대기"}
+                      {expense.status === "APPROVED" ? "승인됨" : "승인 대기"}
                     </span>
                   </span>
                   <span className="font-medium tabular-nums">{formatAmount(prePaidAmount)}원</span>
                 </div>
+                {legs !== undefined && (
+                  <p className="pl-5.5 text-[12px]"><LegBankText leg={legs === null ? null : legs?.deposit} asOf={legs?.bankAsOf} /></p>
+                )}
                 <div className="flex justify-between gap-3">
                   <span className="inline-flex items-center gap-1.5">
-                    {expense.remainingPaymentApproved ? (
+                    {expense.remainingPaymentApproved || balancePaidByBank ? (
                       <CheckCircle2 className="size-4 shrink-0 text-[var(--apple-green)]" aria-hidden="true" />
                     ) : expense.remainingPaymentRequested ? (
                       <Clock className="size-4 shrink-0 text-[var(--apple-orange)]" aria-hidden="true" />
@@ -586,7 +619,7 @@ export default async function ExpenseDetailPage({
                     후지급금{remainingPctText}
                     <span className="ml-1.5 text-[var(--apple-tertiary-label)]">
                       {expense.remainingPaymentApproved
-                        ? "지급완료"
+                        ? "승인됨"
                         : expense.remainingPaymentRequested
                           ? "승인 대기"
                           : "요청 전"}
@@ -594,6 +627,9 @@ export default async function ExpenseDetailPage({
                   </span>
                   <span className="font-medium text-[var(--apple-label)] tabular-nums">{formatAmount(remainingAmount)}원</span>
                 </div>
+                {legs !== undefined && (
+                  <p className="pl-5.5 text-[12px]"><LegBankText leg={legs === null ? null : legs?.balance} asOf={legs?.bankAsOf} /></p>
+                )}
               </div>
             </div>
         )}

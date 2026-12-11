@@ -8,6 +8,8 @@ import { AdminCompanyFilter } from "@/components/admin/company-filter";
 import { ApproveRemainingButton } from "@/components/expenses/approve-remaining-button";
 import { formatExpenseAmount } from "@/lib/utils/expense-utils";
 import { RemainingBalanceSection } from "@/components/expenses/remaining-balance-section";
+import { LegBankText } from "@/components/expenses/prepaid-leg-bank";
+import { getPrepaidLegs } from "@/services/prepaid-legs.service";
 import { PendingTable } from "./pending-table";
 import type { PendingExpense } from "./pending-table";
 
@@ -74,6 +76,8 @@ export default async function AdminPendingPage({ searchParams }: PendingPageProp
     getPendingRemainingPayments(company),
     getUnrequestedRemainingPayments(company),
   ]);
+  // 후지급 요청 건의 잔금이 이미 은행에서 나갔는지(승인 = 송금 신호라, 이미 나간 걸 또 보내지 않게)
+  const remainingLegs = remainingPayments.length > 0 ? await getPrepaidLegs(remainingPayments.map((r) => r.id)) : undefined;
 
   return (
     <div className="flex flex-col gap-4 sm:gap-5 lg:gap-6">
@@ -124,6 +128,11 @@ export default async function AdminPendingPage({ searchParams }: PendingPageProp
                       : ` · 선지급 ${item.prePaidPercentage}% 완료`}
                     {item.dueDate ? ` · 기일 ${item.dueDate.replace(/-/g, ".")}` : ""}
                   </p>
+                  {remainingLegs !== undefined && (
+                    <p className="mt-0.5 text-[12px]">
+                      잔금 <LegBankText leg={remainingLegs === null ? null : remainingLegs.get(item.id)?.balance} asOf={remainingLegs?.get(item.id)?.bankAsOf} />
+                    </p>
+                  )}
                 </div>
                 <div className="flex items-center justify-between sm:justify-end gap-3 shrink-0">
                   <span className="text-sm font-semibold tabular-nums text-[var(--apple-label)]">
