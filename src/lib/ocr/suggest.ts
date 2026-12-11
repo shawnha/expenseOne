@@ -56,6 +56,37 @@ export function suggestAmountKRWWithCurrency(f: OcrFields): (AmountSuggestion & 
   return amount ? { ...amount, currency: f.currency?.trim().toUpperCase() || null } : null;
 }
 
+/** 서류 여러 장을 합친 금액 제안. `count` 는 금액을 읽은 서류 수, `parts` 는 장마다의 합계(부가세 포함). */
+export interface CombinedAmountSuggestion extends AmountSuggestion {
+  currency: string | null;
+  count: number;
+  parts: number[];
+  /** single = 한 장 · summary = 다른 장들의 합과 같은 한 장(예: 묶음 세금계산서) · sum = 모두 더함 */
+  mode: "single" | "summary" | "sum";
+}
+
+/** 묶음 계산서가 각 장의 합과 같다고 볼 오차(원) — 장마다 끝수 처리가 다를 수 있다. */
+const SUMMARY_TOLERANCE = 10;
+
+/**
+ * 첨부 서류가 여러 장일 때 금액 하나로 합친다(2026-12-11 청구서 6장에 한 장 금액만 들어간 제보).
+ * - 원화 금액을 읽은 서류가 한 장이면 그대로.
+ * - 한 장의 합계가 나머지 합계의 합과 같으면(±10원) 그 장이 묶음 계산서다 → 그 장만 쓴다(두 번 더하지 않는다).
+ * - 아니면 장마다 합계(부가세 포함)를 더해 「부가세 포함」으로 제안한다. 공급가를 더해 10% 를 다시 붙이면
+ *   반올림이 장마다 달라 실제 합계와 몇 원 어긋난다.
+ * 외화 서류는 여기서 빠진다(원화 금액만 더한다). 외화 안내는 폼이 따로 한다.
+ */
+export function combineAmountSuggestions(fields: OcrFields[]): CombinedAmountSuggestion | null {
+  const list = fields.map(suggestAmountKRWWithCurrency).filter((x): x is NonNullable<typeof x> => !!x);
+  if (list.length === 0) return null;
+  if (list.length === 1) return { ...list[0], count: 1, parts: [list[0].total], mode: "single" };
+  const parts = list.map((x) => x.total);
+  const total = parts.reduce((a, b) => a + b, 0);
+  const summaryIdx = parts.findIndex((p) => Math.abs(p - (total - p)) <= SUMMARY_TOLERANCE);
+  if (summaryIdx >= 0) return { ...list[summaryIdx], count: list.length, parts, mode: "summary" };
+  return { base: total, vatExclusive: false, total, currency: "KRW", count: list.length, parts, mode: "sum" };
+}
+
 export interface AccountSuggestion {
   /** 목록 이름으로 못 맞추면 null — 은행은 직원이 고른다 */
   bankName: BankName | null;

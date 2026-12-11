@@ -39,7 +39,8 @@ import type { OcrFields, OcrResult } from "@/lib/ocr/types";
 import {
   suggestAccount,
   suggestAmountKRW,
-  suggestAmountKRWWithCurrency,
+  combineAmountSuggestions,
+  type CombinedAmountSuggestion,
   type AccountSuggestion,
   type AmountSuggestion,
 } from "@/lib/ocr/suggest";
@@ -117,6 +118,13 @@ import {
   repeatStartsOn,
   type RepeatMonthlyValue,
 } from "@/components/forms/repeat-monthly-toggle";
+
+/** 여러 장을 합친 금액이면 어떻게 합쳤는지 덧붙인다 — 직원이 장마다 금액을 맞춰 볼 수 있게. */
+function ocrCountNote(s: CombinedAmountSuggestion): string {
+  if (s.count <= 1) return "";
+  if (s.mode === "summary") return ` · 서류 ${s.count}장 중 합계 계산서 기준`;
+  return ` · 서류 ${s.count}장 합계(${s.parts.map((p) => p.toLocaleString("ko-KR")).join(" + ")})`;
+}
 
 // 은행 목록은 @/lib/banks — 사진(OCR)에서 읽은 은행 이름도 같은 목록으로 맞춘다.
 
@@ -530,7 +538,8 @@ export default function DepositRequestForm({ initialCompanies, myCategories = []
   const ocrAttached = files
     .map((f) => ocrResults.find((r) => r.fileId === f.id)?.fields)
     .filter((x): x is OcrFields => !!x);
-  const ocrAmount = ocrAttached.map(suggestAmountKRWWithCurrency).find((x) => !!x) ?? null;
+  // 금액은 여러 장을 합친다(묶음 계산서가 있으면 그 장만) — lib/ocr/suggest combineAmountSuggestions
+  const ocrAmount = combineAmountSuggestions(ocrAttached);
   const ocrAccount = ocrAttached.map(suggestAccount).find((x): x is AccountSuggestion => !!x) ?? null;
   const ocrUsd = ocrAttached.map(ocrUsdAmount).find((x): x is number => x != null) ?? null;
   const foreignFields = ocrAmount
@@ -568,7 +577,7 @@ export default function DepositRequestForm({ initialCompanies, myCategories = []
       ? { amount: foreignFields.totalAmount, currency: foreignFields.currency.toUpperCase() }
       : null;
   const amountSugText = amountSug
-    ? `${formatAmount(ocrFinal!)}원${amountSug.vatExclusive ? ` (공급가 ${formatAmount(amountSug.base)} + 부가세)` : ""}`
+    ? `${formatAmount(ocrFinal!)}원${amountSug.vatExclusive ? ` (공급가 ${formatAmount(amountSug.base)} + 부가세)` : ""}${ocrCountNote(amountSug)}`
     : "";
   const amountSugNode = amountSug ? (
     currency === "KRW" ? (
@@ -607,6 +616,8 @@ export default function DepositRequestForm({ initialCompanies, myCategories = []
   useEffect(() => {
     // 요약에 보인 금액·계좌와 실제 저장값을 고정한다. 늦게 온 서류는 칩으로만 남긴다.
     if (pendingSubmit || isSubmitting) return;
+    // 서류를 아직 읽는 중이면 기다린다 — 먼저 읽힌 한 장 금액으로 채우고 끝내면 나머지가 빠진다.
+    if (readingCount > 0) return;
     const done = ocrAutoDone.current;
     let rec: FillRecords = {};
     const filled: string[] = [];
@@ -633,7 +644,7 @@ export default function DepositRequestForm({ initialCompanies, myCategories = []
             return fields && !!suggestAmountKRW(fields);
           });
           const docLabel = sourceFile?.documentType ? DOCUMENT_TYPE_OPTIONS.find((o) => o.value === sourceFile.documentType)?.label ?? sourceFile.documentType : null;
-          toast.success(`첨부 서류${docLabel ? `(${docLabel})` : ""} 금액 ${formatAmount(ocrFinal!)}원${ocrAmount.vatExclusive ? `(공급가 ${formatAmount(ocrAmount.base)} + 부가세)` : ""}으로 바꿨어요 · 계획 ${formatWon(selectedPlan?.amount ?? currentFinal)}`);
+          toast.success(`첨부 서류${ocrAmount.count > 1 ? ` ${ocrAmount.count}장` : docLabel ? `(${docLabel})` : ""} 금액 ${formatAmount(ocrFinal!)}원${ocrAmount.vatExclusive ? `(공급가 ${formatAmount(ocrAmount.base)} + 부가세)` : ""}으로 바꿨어요 · 계획 ${formatWon(selectedPlan?.amount ?? currentFinal)}`);
         } else filled.push("금액");
       } else if (decision === "fillUsd" && ocrUsd != null) {
         // 달러 문서 — 폼을 달러로 바꾸고 넣는다(통화 바꾸기와 같은 정리: 선지급 금액 지정은 원화 건만).
@@ -676,7 +687,7 @@ export default function DepositRequestForm({ initialCompanies, myCategories = []
     }
     // 새로 읽힌 값이 생길 때만 본다. 폼 값은 조건 판단에만 쓰고(칸마다 한 번), 바뀔 때마다 다시 돌 필요는 없다.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [ocrAmount?.base, ocrAmount?.vatExclusive, ocrAmount?.currency, ocrUsd, ocrAccount?.accountNumber, ocrAccount?.accountHolder, ocrAccount?.bankName]);
+  }, [readingCount, ocrAmount?.base, ocrAmount?.vatExclusive, ocrAmount?.currency, ocrUsd, ocrAccount?.accountNumber, ocrAccount?.accountHolder, ocrAccount?.bankName]);
 
   // 지금 띠를 보여 줄 칸 — 채운 값 그대로인 칸만.
   const watchedTitle = watch("title");
@@ -1199,7 +1210,7 @@ export default function DepositRequestForm({ initialCompanies, myCategories = []
               <button type="button" className="min-h-11 rounded-full text-left" onClick={() => document.getElementById(amountSug ? "amount" : accountSug ? "accountNumber" : autoFilled.amount === "ocr" ? "amount" : "accountNumber")?.scrollIntoView({ block: "center" })}>
                 {amountSug || accountSug
                   ? `서류 값 ${Number(!!amountSug) + Number(!!accountSug)}개가 지금 값과 달라요`
-                  : [autoFilled.amount === "ocr" ? `금액 ${currency === "KRW" ? `${formatAmount(currentFinal)}원` : `$${supplyAmount}`}` : "", autoFilled.account === "ocr" ? ["계좌", typedBank.trim(), `…${accountKey(typedAccount).slice(-4)}`].filter(Boolean).join(" ") : ""].filter(Boolean).join(" · ") + " 채움"} ↓ 확인하기
+                  : [autoFilled.amount === "ocr" ? `금액 ${currency === "KRW" ? `${formatAmount(currentFinal)}원` : `$${supplyAmount}`}${currency === "KRW" && ocrAmount && ocrAmount.base === supplyAmount ? ocrCountNote(ocrAmount) : ""}` : "", autoFilled.account === "ocr" ? ["계좌", typedBank.trim(), `…${accountKey(typedAccount).slice(-4)}`].filter(Boolean).join(" ") : ""].filter(Boolean).join(" · ") + " 채움"} ↓ 확인하기
               </button>
             )}
           </div>

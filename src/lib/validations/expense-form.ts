@@ -58,7 +58,7 @@ export const MAX_TOTAL_FILE_SIZE = 50 * 1024 * 1024; // 50MB
 // ============================================================
 
 // trim 먼저 — 공백만 입력한 경우도 "선택해주세요"로 걸린다.
-const categoryField = z.string().trim().min(1, "카테고리를 선택해주세요").max(100, "카테고리는 100자 이내로 입력해주세요");
+const categoryField = z.string({ error: "카테고리를 선택해주세요" }).trim().min(1, "카테고리를 선택해주세요").max(100, "카테고리는 100자 이내로 입력해주세요");
 
 // 법카사용 폼 스키마
 export const corporateCardFormSchema = z.object({
