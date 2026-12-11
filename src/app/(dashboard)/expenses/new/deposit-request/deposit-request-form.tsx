@@ -33,6 +33,7 @@ import {
 } from "@/components/ui/command";
 
 import { FileUploadWithDocType } from "@/components/forms/file-upload";
+import { PlanEvidenceImport, type ImportedEvidence } from "@/components/forms/plan-evidence-import";
 import { OcrNotice, OcrSuggestion } from "@/components/forms/ocr-suggestion";
 import { BANK_LIST } from "@/lib/banks";
 import type { OcrFields, OcrResult } from "@/lib/ocr/types";
@@ -167,6 +168,8 @@ export default function DepositRequestForm({ initialCompanies, myCategories = []
   });
   const [repeat, setRepeat] = useState<RepeatMonthlyValue>(defaultRepeatMonthly);
   const [files, setFiles] = useState<FileWithPreview[]>([]);
+  // 계획에 올려 둔 서류를 가져올 때 첨부 칸에 넘기는 묶음(nonce 마다 한 번)
+  const [incomingEvidence, setIncomingEvidence] = useState<{ nonce: number; items: ImportedEvidence[] } | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [pendingSubmit, setPendingSubmit] = useState<DepositRequestFormData | null>(null);
   const [readingCount, setReadingCount] = useState(0);
@@ -1188,7 +1191,14 @@ export default function DepositRequestForm({ initialCompanies, myCategories = []
           <p className="text-footnote text-[var(--apple-secondary-label)] mb-4">
             견적서·청구서·통장사본을 올리면 금액·계좌를 읽어서 채워요. 1개 이상 올리고, 파일마다 종류를 골라주세요.
           </p>
+          {selectedPlan && !prefill && (
+            <PlanEvidenceImport
+              planId={selectedPlan.id}
+              onImport={(items) => setIncomingEvidence((prev) => ({ nonce: (prev?.nonce ?? 0) + 1, items }))}
+            />
+          )}
           <FileUploadWithDocType
+            incoming={incomingEvidence}
             files={files}
             onFilesChange={(newFiles) => {
               setFiles(newFiles);

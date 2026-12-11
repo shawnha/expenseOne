@@ -434,6 +434,11 @@ interface FileUploadWithDocTypeProps extends FileUploadProps {
   onReadingCountChange?: (count: number) => void;
   onDocumentTypeChange: (fileId: string, documentType: string) => void;
   documentTypeErrors?: Record<string, boolean>;
+  /**
+   * 밖에서 가져온 파일(예: 계획에 올려 둔 서류)을 직접 고른 파일과 같은 길로 넣는다 — 사진 줄이기·검증·읽기(OCR)를 똑같이 탄다.
+   * nonce 가 바뀔 때마다 한 번만 넣는다.
+   */
+  incoming?: { nonce: number; items: { file: File; documentType?: string }[] } | null;
 }
 
 export function FileUploadWithDocType({
@@ -447,6 +452,7 @@ export function FileUploadWithDocType({
   onBusyChange,
   onDocumentRead,
   onReadingCountChange,
+  incoming,
 }: FileUploadWithDocTypeProps) {
   const { isDragOver, onDragOver: handleDragOver, onDragLeave: handleDragLeave, reset: resetDrag, zoneStyle, contentStyle } = useMagneticDrop();
   const [fileError, setFileError] = useState<string | null>(null);
@@ -500,7 +506,7 @@ export function FileUploadWithDocType({
   );
 
   const addFiles = useCallback(
-    async (picked: File[]) => {
+    async (picked: File[], types?: (string | undefined)[]) => {
       if (busyRef.current) {
         setFileError("사진을 처리하는 중입니다. 잠시 후 다시 시도하세요.");
         return;
@@ -544,6 +550,7 @@ export function FileUploadWithDocType({
             id: generateId(),
             file,
             preview: null,
+            ...(types?.[validFiles.length] ? { documentType: types[validFiles.length] } : {}),
           });
         }
 
@@ -597,6 +604,14 @@ export function FileUploadWithDocType({
     },
     [addFiles]
   );
+
+  // 밖에서 가져온 파일은 nonce 마다 한 번만 넣는다
+  const lastIncomingRef = useRef<number | null>(null);
+  useEffect(() => {
+    if (!incoming || lastIncomingRef.current === incoming.nonce) return;
+    lastIncomingRef.current = incoming.nonce;
+    void addFiles(incoming.items.map((it) => it.file), incoming.items.map((it) => it.documentType));
+  }, [incoming, addFiles]);
 
   const displayError = error || fileError;
 

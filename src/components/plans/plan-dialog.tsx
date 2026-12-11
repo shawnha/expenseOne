@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { format } from "date-fns";
 import { ko } from "date-fns/locale";
@@ -29,6 +29,9 @@ import {
 import { Textarea } from "@/components/ui/textarea";
 import { CompanyPillGroup } from "@/components/companies/company-pill-group";
 import { PLAN_AMOUNT_MAX } from "@/lib/validations/plan";
+import type { OcrFields, OcrResult } from "@/lib/ocr/types";
+import type { FileWithPreview } from "@/lib/validations/expense-form";
+import { PLAN_EVIDENCE_PICK_MAX, planPrefillFromOcr, uploadPlanEvidence } from "@/lib/plans/evidence-ui";
 import {
   MONTH_PART_LABEL,
   MONTH_PARTS,
@@ -41,6 +44,7 @@ import {
 import { nextRunAfter } from "@/lib/recurring-schedule";
 import type { BrandOption, CompanyOption, ProjectSummary } from "@/services/plan.service";
 import { fromISODate, jsonBody, planFetch, toISODate } from "./plan-client";
+import { PlanEvidencePicker } from "./plan-evidence-picker";
 import { useSubmitLock } from "./use-submit-lock";
 
 // ---------------------------------------------------------------------------
@@ -165,6 +169,17 @@ export function PlanDialog({
   const deleteWording = initialMode === "cancel";
   const [cancelReason, setCancelReason] = useState("");
 
+  // 서류(새로 만들 때만). 읽은 값은 **빈 칸이거나 서류가 직접 넣은 값일 때만** 칸에 넣는다 — 사람이 친 값은 덮지 않는다.
+  const [evidenceFiles, setEvidenceFiles] = useState<FileWithPreview[]>([]);
+  const [fillNote, setFillNote] = useState<string | null>(null);
+  const evidenceFilesRef = useRef<FileWithPreview[]>([]);
+  const ocrFieldsRef = useRef<Map<string, OcrFields>>(new Map());
+  const autoRef = useRef<{ amount: string | null; vendor: string | null; date: string | null }>({ amount: null, vendor: null, date: null });
+  const fieldsRef = useRef({ amountText, vendorName, date });
+  useEffect(() => {
+    fieldsRef.current = { amountText, vendorName, date };
+  });
+
   // 선택지(법인·프로젝트·분류)는 마운트될 때 한 번.
   useEffect(() => {
     let alive = true;
@@ -234,6 +249,57 @@ export function PlanDialog({
   }, []);
 
   const amount = Number(amountText.replace(/[^\d]/g, "") || "0");
+
+  /** 붙어 있는 서류에서 읽은 값을 빈 칸에만 넣는다. */
+  const applyEvidencePrefill = useCallback(() => {
+    const list = evidenceFilesRef.current
+      .map((f) => ocrFieldsRef.current.get(f.id))
+      .filter((x): x is OcrFields => !!x);
+    const prefill = planPrefillFromOcr(list);
+    const cur = fieldsRef.current;
+    const auto = autoRef.current;
+    const filled: string[] = [];
+    if (prefill.amount != null) {
+      const text = prefill.amount.toLocaleString("ko-KR");
+      if (cur.amountText === "" || cur.amountText === auto.amount) {
+        auto.amount = text;
+        setAmountText(text);
+        filled.push("금액");
+      }
+    }
+    if (prefill.vendorName && (cur.vendorName === "" || cur.vendorName === auto.vendor)) {
+      auto.vendor = prefill.vendorName.slice(0, 200);
+      setVendorName(auto.vendor);
+      filled.push("거래처");
+    }
+    if (prefill.date && (!cur.date || (auto.date && toISODate(cur.date) === auto.date))) {
+      auto.date = prefill.date;
+      setDate(fromISODate(prefill.date));
+      filled.push("예정일");
+    }
+    if (filled.length > 0) {
+      const docs = prefill.amountCount > 1 && filled.includes("금액") ? ` (서류 ${prefill.amountCount}장 합계)` : "";
+      setFillNote(`서류에서 ${filled.join("·")}을 채웠어요${docs} · 맞는지 확인해주세요`);
+    }
+  }, []);
+
+  const handleEvidenceFiles = useCallback((next: FileWithPreview[]) => {
+    evidenceFilesRef.current = next;
+    setEvidenceFiles(next);
+    // 빠진 서류의 읽은 값은 버린다
+    for (const id of [...ocrFieldsRef.current.keys()]) {
+      if (!next.some((f) => f.id === id)) ocrFieldsRef.current.delete(id);
+    }
+  }, []);
+
+  const handleEvidenceRead = useCallback(
+    (fileId: string, result: OcrResult) => {
+      if (!evidenceFilesRef.current.some((f) => f.id === fileId)) return;
+      ocrFieldsRef.current.set(fileId, result.fields);
+      applyEvidencePrefill();
+    },
+    [applyEvidencePrefill],
+  );
 
   /**
    * 분류 트리거 라벨. 목록에서 못 찾았는데 brandId 가 남아 있으면 **'공통'이라고 적으면 안 된다** —
@@ -377,11 +443,26 @@ export function PlanDialog({
           onOpenChange(false);
           return;
         }
+        // 계획은 이미 만들어졌다. 서류가 못 올라가도 계획은 그대로 두고 상세에서 다시 올리게 안내한다.
+        if (!plan && evidenceFiles.length > 0 && "id" in res.data) {
+          setSaving(true);
+          const up = await uploadPlanEvidence(
+            res.data.id,
+            evidenceFiles.map((f) => ({ file: f.file, documentType: f.documentType })),
+          );
+          setSaving(false);
+          if (!up.ok) {
+            toast.warning(
+              `계획은 추가했어요. 서류는 ${up.uploaded > 0 ? `${up.uploaded}개만 올라가고 나머지는 ` : ""}올리지 못했어요${up.message ? ` (${up.message})` : ""}. 계획 상세에서 서류를 다시 추가해주세요.`,
+            );
+          }
+        }
         finish(plan ? "계획을 수정했습니다." : "계획을 추가했습니다.");
       }),
     [
       withLock, activeCompanyId, projectId, title, amount, date, precision, brandId, vendorName,
       description, plan, router, finish, onOpenChange, repeat, repeatEnds, repeatMonthsText, requestMode,
+      evidenceFiles,
     ],
   );
 
@@ -557,6 +638,30 @@ export function PlanDialog({
                 )
               )}
             </div>
+
+            {/* 서류 — 새로 만들 때만. 반복 계획은 회차마다 따로 만들어져 여기서는 올리지 않는다 */}
+            {!plan && !repeat && (
+              <div className="flex flex-col gap-1.5">
+                <Label className="text-footnote text-[var(--apple-secondary-label)]">
+                  서류 <span className="font-normal">(선택)</span>
+                </Label>
+                <p className="text-caption1 text-[var(--apple-secondary-label)] break-keep">
+                  견적서·계약서가 있으면 미리 올려 두세요. 금액·거래처·날짜를 읽어서 빈 칸에 채워 드려요.
+                </p>
+                <PlanEvidencePicker
+                  files={evidenceFiles}
+                  onFilesChange={handleEvidenceFiles}
+                  maxFiles={PLAN_EVIDENCE_PICK_MAX}
+                  onDocumentRead={handleEvidenceRead}
+                  disabled={saving}
+                />
+                {fillNote && (
+                  <p role="status" className="text-caption1 text-[var(--apple-blue)] break-keep">
+                    {fillNote}
+                  </p>
+                )}
+              </div>
+            )}
 
             {/* 제목 */}
             <div className="flex flex-col gap-1.5">

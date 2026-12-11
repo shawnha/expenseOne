@@ -39,6 +39,7 @@ import {
   planFetch,
   PLAN_STATUS_LABEL,
 } from "./plan-client";
+import { PlanEvidenceSection } from "./plan-evidence-section";
 import { PendingCardSection } from "./pending-card-section";
 import { UnseenChanges } from "./unseen-changes";
 import { useSubmitLock } from "./use-submit-lock";
@@ -375,6 +376,8 @@ export function PlanDetailView({ detail }: PlanDetailViewProps) {
           </ul>
         )}
       </section>
+
+      <PlanEvidenceSection planId={plan.id} canEdit={canEdit} />
 
       <CommentThread planId={plan.id} initialComments={comments} canEdit={canEdit} />
 
