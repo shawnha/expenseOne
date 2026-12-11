@@ -16,14 +16,9 @@ import { db } from "@/lib/db";
 import { prePaidSplit } from "@/lib/utils/pre-paid";
 import { matchPayments, type BankOut, type PayTarget } from "@/lib/invoice-check/payment";
 import { COMPANY_ENTITY, loadBankOuts } from "@/services/invoice-check.service";
+import { assignLegs, type LegStatus } from "@/lib/prepaid-legs";
 
-export type LegState = "PAID" | "CHECK" | "NONE";
-export interface LegStatus {
-  amount: number;
-  state: LegState;
-  /** 은행 출금일(YYYY-MM-DD). PAID·CHECK 일 때만. */
-  date: string | null;
-}
+export type { LegState, LegStatus } from "@/lib/prepaid-legs";
 export interface PrepaidLegs {
   deposit: LegStatus;
   balance: LegStatus;
@@ -37,7 +32,6 @@ const digits = (v: string | null | undefined) => (v ?? "").replace(/\D/g, "");
 const addDays = (d: string, n: number) => new Date(Date.parse(`${d}T00:00:00Z`) + n * 86_400_000).toISOString().slice(0, 10);
 const kstDay = (ts: string) => new Date(new Date(ts).getTime() + 9 * 3_600_000).toISOString().slice(0, 10);
 const todayKst = () => kstDay(new Date().toISOString());
-const fits = (o: BankOut, want: number) => o.amount >= want && o.amount - want <= 500;
 
 type Row = {
   id: string; amount: string; status: string; approved_at: string | null; date: string; account_holder: string | null; account_number: string | null;
@@ -108,6 +102,8 @@ export async function getPrepaidLegs(ids: string[]): Promise<Map<string, Prepaid
       });
     }
 
+    // matchPayments 는 대상 순서에 따라 결과가 갈릴 수 있다 — 화면을 열 때마다 같은 답이 나오게 정렬
+    targets.sort((a, b) => a.refDate.localeCompare(b.refDate) || a.key.localeCompare(b.key));
     const pays = matchPayments(targets, outs);
     const outById = new Map<string, BankOut>(outs.map((o) => [o.id, o]));
 
@@ -117,36 +113,15 @@ export async function getPrepaidLegs(ids: string[]): Promise<Map<string, Prepaid
       if (!legs || !row) continue;
       const entity = COMPANY_ENTITY[row.slug];
       const pay = pays.get(id);
-      const hits = (pay?.outIds ?? []).map((x) => outById.get(x)).filter((o): o is BankOut => !!o)
-        .sort((a, b) => a.date.localeCompare(b.date) || a.id.localeCompare(b.id));
-      const deposit: LegStatus = { amount: legs.pre, state: "NONE", date: null };
-      const balance: LegStatus = { amount: legs.rem, state: "NONE", date: null };
-      for (const h of hits) {
-        // 한 번에 다 보낸 출금 → 두 줄 모두
-        if (fits(h, legs.pre + legs.rem) && h.amount >= legs.pre + legs.rem) {
-          Object.assign(deposit, { state: "PAID", date: h.date });
-          Object.assign(balance, { state: "PAID", date: h.date });
-          continue;
-        }
-        const leg = deposit.state === "NONE" && fits(h, legs.pre) ? deposit
-          : balance.state === "NONE" && fits(h, legs.rem) ? balance : null;
-        if (leg) Object.assign(leg, { state: "PAID", date: h.date });
-      }
-      // 같은 계좌로 같은 금액을 기다리는 다른 건이 있으면 이 출금이 누구 것인지 확신할 수 없다
-      for (const leg of [deposit, balance]) {
-        if (leg.state !== "PAID") continue;
-        const rival = [...rows.values()].some((o) => {
-          if (o.id === id || COMPANY_ENTITY[o.slug] !== entity) return false;
-          const acct = digits(row.account_number);
-          if (!acct || digits(o.account_number) !== acct) return false;
-          const p = pays.get(o.id);
-          if (p?.state === "PAID") return false;
-          const ol = legsOf.get(o.id);
-          const parts = ol ? [ol.pre, ol.rem] : [num(o.amount)];
-          return parts.some((x) => Math.abs(x - leg.amount) <= 500);
-        });
-        if (rival) leg.state = "CHECK";
-      }
+      const hits = (pay?.outIds ?? []).map((x) => outById.get(x)).filter((o): o is BankOut => !!o);
+      const acct = digits(row.account_number);
+      const rivalAmounts = acct ? [...rows.values()].flatMap((o) => {
+        if (o.id === id || COMPANY_ENTITY[o.slug] !== entity || digits(o.account_number) !== acct) return [];
+        if (pays.get(o.id)?.state === "PAID") return [];
+        const ol = legsOf.get(o.id);
+        return ol ? [ol.pre, ol.rem] : [num(o.amount)];
+      }) : [];
+      const { deposit, balance } = assignLegs(legs, hits, rivalAmounts);
       out.set(id, { deposit, balance, bankAsOf: bankAsOf.get(entity) ?? null });
     }
     return out;

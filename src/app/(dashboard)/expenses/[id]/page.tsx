@@ -619,7 +619,7 @@ export default async function ExpenseDetailPage({
                     후지급금{remainingPctText}
                     <span className="ml-1.5 text-[var(--apple-tertiary-label)]">
                       {expense.remainingPaymentApproved
-                        ? "지급완료"
+                        ? "승인됨"
                         : expense.remainingPaymentRequested
                           ? "승인 대기"
                           : "요청 전"}

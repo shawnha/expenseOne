@@ -1,4 +1,4 @@
-import type { LegStatus } from "@/services/prepaid-legs.service";
+import type { LegStatus } from "@/lib/prepaid-legs";
 
 const md = (d: string) => `${Number(d.slice(5, 7))}/${Number(d.slice(8, 10))}`;
 

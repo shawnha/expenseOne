@@ -1,4 +1,4 @@
-import { and, eq, lt, sql } from "drizzle-orm";
+import { and, eq, lt } from "drizzle-orm";
 import { db } from "@/lib/db";
 import { expenses } from "@/lib/db/schema";
 import { remainingPaymentDates } from "@/lib/db/remaining-payment-dates";
@@ -37,6 +37,10 @@ export function recordRemainingPaymentAction(expenseId: string, action: "request
 export function closeRemainingPayment(expenseId: string) {
   return db.transaction(async (tx) => {
     const occurredAt = new Date();
+    // 이미 작성자가 요청한 건이면 그 요청 시각을 남긴다. 요청 전이면(번복 뒤 남은 옛 시각 포함) 지금으로 덮는다.
+    const [prev] = await tx.select({ requested: expenses.remainingPaymentRequested })
+      .from(expenses).where(eq(expenses.id, expenseId)).for("update");
+    if (!prev) return null;
     const [updated] = await tx.update(expenses)
       .set({ remainingPaymentRequested: true, remainingPaymentApproved: true, updatedAt: occurredAt })
       .where(and(
@@ -49,11 +53,9 @@ export function closeRemainingPayment(expenseId: string) {
       ))
       .returning();
     if (!updated) return null;
+    const dates = prev.requested ? { approvedAt: occurredAt } : { requestedAt: occurredAt, approvedAt: occurredAt };
     await tx.insert(remainingPaymentDates).values({ expenseId, requestedAt: occurredAt, approvedAt: occurredAt })
-      .onConflictDoUpdate({
-        target: remainingPaymentDates.expenseId,
-        set: { approvedAt: occurredAt, requestedAt: sql`coalesce(${remainingPaymentDates.requestedAt}, ${occurredAt})` },
-      });
+      .onConflictDoUpdate({ target: remainingPaymentDates.expenseId, set: dates });
     return updated;
   });
 }
