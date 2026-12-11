@@ -4,7 +4,7 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import type { OcrFields } from "./types";
-import { cardAmountMismatch, suggestAccount, suggestAmountKRW, suggestAmountKRWWithCurrency } from "./suggest";
+import { cardAmountMismatch, combineAmountSuggestions, suggestAccount, suggestAmountKRW, suggestAmountKRWWithCurrency } from "./suggest";
 import { normalizeBankName } from "../banks";
 
 const f = (over: Partial<OcrFields>): OcrFields => ({
@@ -110,5 +110,31 @@ describe("cardAmountMismatch", () => {
     assert.equal(cardAmountMismatch(f({ totalAmount: 12500 }), 12500), null);
     assert.equal(cardAmountMismatch(f({ totalAmount: 22, currency: "USD" }), 30000), null);
     assert.equal(cardAmountMismatch(f({ totalAmount: null }), 30000), null);
+  });
+});
+
+describe("combineAmountSuggestions — 여러 장", () => {
+  const doc = (total: number | null) => f({ totalAmount: total, amountIncludesVat: "yes" });
+  it("한 장이면 그대로", () => {
+    const r = combineAmountSuggestions([doc(27_156)]);
+    assert.equal(r?.mode, "single");
+    assert.equal(r?.total, 27_156);
+  });
+  it("여러 장은 합계를 더해 부가세 포함으로", () => {
+    const r = combineAmountSuggestions([doc(27_156), doc(31_000), doc(12_345)]);
+    assert.equal(r?.mode, "sum");
+    assert.equal(r?.base, 70_501);
+    assert.equal(r?.vatExclusive, false);
+    assert.deepEqual(r?.parts, [27_156, 31_000, 12_345]);
+  });
+  it("묶음 계산서가 나머지 합과 같으면 그 장만(두 번 더하지 않음)", () => {
+    const r = combineAmountSuggestions([doc(10_000), doc(20_005), doc(30_000)]);
+    assert.equal(r?.mode, "summary");
+    assert.equal(r?.total, 30_000);
+  });
+  it("금액 없는 서류(통장사본)는 빼고 센다", () => {
+    const r = combineAmountSuggestions([doc(null), doc(5_000)]);
+    assert.equal(r?.count, 1);
+    assert.equal(r?.total, 5_000);
   });
 });
