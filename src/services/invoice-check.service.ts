@@ -265,7 +265,7 @@ const BANK_SOURCES = ["codef_woori_bank", "codef_shinhan_bank", "codef_ibk_bank"
 const CARD_SOURCES = ["codef_woori_card", "codef_shinhan_card", "codef_lotte_card", "shinhan_card", "lotte_card", "gowid_card", "kb_card"];
 
 /** 은행 출금과 카드 결제(중복·취소 빼고). 카드는 계산서만 온 건에만 쓴다 — 입금요청은 이체다. */
-async function loadBankOuts(entityCodes: string[], from: string, to: string): Promise<(BankOut & { card: boolean })[]> {
+export async function loadBankOuts(entityCodes: string[], from: string, to: string): Promise<(BankOut & { card: boolean })[]> {
   if (entityCodes.length === 0) return [];
   const rows = await db.execute<{ id: string; entity_code: string; date: string; amount: string; counterparty: string | null; expense_id: string | null; card: boolean }>(sql`
     SELECT t.id::text AS id, t.entity_code, t.date::text AS date, t.amount::text AS amount, t.counterparty, t.expense_id::text AS expense_id,
