@@ -114,26 +114,52 @@ describe("cardAmountMismatch", () => {
 });
 
 describe("combineAmountSuggestions — 여러 장", () => {
-  const doc = (total: number | null) => f({ totalAmount: total, amountIncludesVat: "yes" });
+  const doc = (total: number | null, docType: OcrFields["docType"] = "청구서/인보이스") =>
+    f({ totalAmount: total, amountIncludesVat: "yes", docType });
   it("한 장이면 그대로", () => {
     const r = combineAmountSuggestions([doc(27_156)]);
     assert.equal(r?.mode, "single");
     assert.equal(r?.total, 27_156);
+    assert.equal(r?.confident, true);
   });
-  it("여러 장은 합계를 더해 부가세 포함으로", () => {
+  it("같은 종류 여러 장은 더한다", () => {
     const r = combineAmountSuggestions([doc(27_156), doc(31_000), doc(12_345)]);
     assert.equal(r?.mode, "sum");
-    assert.equal(r?.base, 70_501);
+    assert.equal(r?.total, 70_501);
     assert.equal(r?.vatExclusive, false);
-    assert.deepEqual(r?.parts, [27_156, 31_000, 12_345]);
+    assert.equal(r?.confident, true);
   });
-  it("묶음 계산서가 나머지 합과 같으면 그 장만(두 번 더하지 않음)", () => {
-    const r = combineAmountSuggestions([doc(10_000), doc(20_005), doc(30_000)]);
+  it("같은 종류 같은 금액 두 장은 둘 다 더한다(묶음으로 보지 않음)", () => {
+    const r = combineAmountSuggestions([doc(30_000), doc(30_000)]);
+    assert.equal(r?.mode, "sum");
+    assert.equal(r?.total, 60_000);
+  });
+  it("한 거래의 견적서·거래명세서·세금계산서(같은 금액)는 한 번만", () => {
+    const r = combineAmountSuggestions([doc(500_000, "견적서"), doc(500_000, "거래명세서"), doc(500_000, "세금계산서")]);
+    assert.equal(r?.mode, "same");
+    assert.equal(r?.total, 500_000);
+    assert.equal(r?.dropped, 2);
+    assert.equal(r?.confident, true);
+  });
+  it("묶음 세금계산서가 청구서들의 합과 같으면 그 장만", () => {
+    const r = combineAmountSuggestions([doc(10_000), doc(20_005), doc(30_000, "세금계산서")]);
     assert.equal(r?.mode, "summary");
     assert.equal(r?.total, 30_000);
   });
+  it("세금계산서가 청구서 한 장과 같으면 그 세금계산서를 빼고 청구서만 더한다", () => {
+    const r = combineAmountSuggestions([doc(12_000, "세금계산서"), doc(12_000), doc(15_000), doc(17_000)]);
+    assert.equal(r?.mode, "sum");
+    assert.equal(r?.total, 44_000);
+    assert.equal(r?.dropped, 1);
+    assert.equal(r?.confident, true);
+  });
+  it("종류가 섞인 채 금액이 다르면 더하되 자동으로 채우지 않는다", () => {
+    const r = combineAmountSuggestions([doc(100_000, "견적서"), doc(30_000, "영수증" as OcrFields["docType"])]);
+    assert.equal(r?.mode, "mixed");
+    assert.equal(r?.confident, false);
+  });
   it("금액 없는 서류(통장사본)는 빼고 센다", () => {
-    const r = combineAmountSuggestions([doc(null), doc(5_000)]);
+    const r = combineAmountSuggestions([doc(null, "통장사본"), doc(5_000)]);
     assert.equal(r?.count, 1);
     assert.equal(r?.total, 5_000);
   });

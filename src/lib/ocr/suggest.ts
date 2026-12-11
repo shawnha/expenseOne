@@ -56,35 +56,68 @@ export function suggestAmountKRWWithCurrency(f: OcrFields): (AmountSuggestion & 
   return amount ? { ...amount, currency: f.currency?.trim().toUpperCase() || null } : null;
 }
 
-/** 서류 여러 장을 합친 금액 제안. `count` 는 금액을 읽은 서류 수, `parts` 는 장마다의 합계(부가세 포함). */
+/** 서류 여러 장을 합친 금액 제안. */
 export interface CombinedAmountSuggestion extends AmountSuggestion {
   currency: string | null;
+  /** 금액을 읽은 서류 수 */
   count: number;
+  /** 실제로 더한 장별 합계(부가세 포함) */
   parts: number[];
-  /** single = 한 장 · summary = 다른 장들의 합과 같은 한 장(예: 묶음 세금계산서) · sum = 모두 더함 */
-  mode: "single" | "summary" | "sum";
+  /** 같은 거래의 다른 서류라 뺀 장 수(예: 견적서와 세금계산서가 같은 금액) */
+  dropped: number;
+  /**
+   * single = 한 장 · same = 여러 장이 같은 거래(같은 금액, 다른 종류) · summary = 다른 장들의 합과 같은 묶음 계산서
+   * sum = 같은 종류 여러 장을 더함 · mixed = 종류가 섞인 채 더함(확신 없음)
+   */
+  mode: "single" | "same" | "summary" | "sum" | "mixed";
+  /** false 면 자동으로 채우지 않고 「적용」 칩으로만 보여 준다 */
+  confident: boolean;
 }
 
-/** 묶음 계산서가 각 장의 합과 같다고 볼 오차(원) — 장마다 끝수 처리가 다를 수 있다. */
-const SUMMARY_TOLERANCE = 10;
+/** 같은 금액으로 볼 오차(원) — 장마다 끝수 처리가 다를 수 있다. */
+const SAME_TOLERANCE = 10;
 
 /**
  * 첨부 서류가 여러 장일 때 금액 하나로 합친다(2026-12-11 청구서 6장에 한 장 금액만 들어간 제보).
- * - 원화 금액을 읽은 서류가 한 장이면 그대로.
- * - 한 장의 합계가 나머지 합계의 합과 같으면(±10원) 그 장이 묶음 계산서다 → 그 장만 쓴다(두 번 더하지 않는다).
- * - 아니면 장마다 합계(부가세 포함)를 더해 「부가세 포함」으로 제안한다. 공급가를 더해 10% 를 다시 붙이면
- *   반올림이 장마다 달라 실제 합계와 몇 원 어긋난다.
- * 외화 서류는 여기서 빠진다(원화 금액만 더한다). 외화 안내는 폼이 따로 한다.
+ * 한 거래의 서류 여러 장(견적서·거래명세서·세금계산서)은 금액이 같다 — 이것을 더하면 몇 배로 부풀어 송금 사고가 난다.
+ * 1) 세 장 이상에서 한 장이 나머지 합과 같으면 묶음 계산서 → 그 장만.
+ * 2) 종류가 **다른** 서류와 금액이 같으면 같은 거래의 다른 서류로 보고 뺀다(같은 종류끼리 같은 금액은 따로 더한다 — 같은 금액 청구서 두 장).
+ * 3) 남은 게 한 장이면 그 금액, 모두 같은 종류면 더한다. 종류가 섞인 채 금액이 다르면 더하되 자동으로 채우지 않는다(confident=false).
+ * 더할 때는 장마다 합계(부가세 포함)를 더한다 — 공급가를 더해 10% 를 다시 붙이면 반올림이 어긋난다.
+ * 외화 서류는 여기서 빠진다(원화 금액만). 외화 안내는 폼이 따로 한다.
  */
 export function combineAmountSuggestions(fields: OcrFields[]): CombinedAmountSuggestion | null {
-  const list = fields.map(suggestAmountKRWWithCurrency).filter((x): x is NonNullable<typeof x> => !!x);
-  if (list.length === 0) return null;
-  if (list.length === 1) return { ...list[0], count: 1, parts: [list[0].total], mode: "single" };
-  const parts = list.map((x) => x.total);
+  const docs = fields
+    .map((f) => ({ s: suggestAmountKRWWithCurrency(f), type: f.docType ?? "기타" }))
+    .filter((d): d is { s: NonNullable<ReturnType<typeof suggestAmountKRWWithCurrency>>; type: OcrFields["docType"] } => !!d.s);
+  if (docs.length === 0) return null;
+  const count = docs.length;
+  if (count === 1) return { ...docs[0].s, count, parts: [docs[0].s.total], dropped: 0, mode: "single", confident: true };
+
+  const totals = docs.map((d) => d.s.total);
+  const all = totals.reduce((a, b) => a + b, 0);
+  if (count >= 3) {
+    const i = totals.findIndex((t) => Math.abs(t - (all - t)) <= SAME_TOLERANCE);
+    if (i >= 0) return { ...docs[i].s, count, parts: [totals[i]], dropped: count - 1, mode: "summary", confident: true };
+  }
+
+  // 많은 종류부터 남긴다 — 청구서 다섯 장 + 그중 한 장과 같은 세금계산서면 세금계산서를 뺀다.
+  const typeCount = new Map<string, number>();
+  for (const d of docs) typeCount.set(d.type, (typeCount.get(d.type) ?? 0) + 1);
+  const ordered = docs.map((d, i) => ({ d, i }))
+    .sort((a, b) => (typeCount.get(b.d.type)! - typeCount.get(a.d.type)!) || a.i - b.i)
+    .map((x) => x.d);
+  const kept: typeof docs = [];
+  for (const d of ordered) {
+    const dup = kept.some((k) => k.type !== d.type && Math.abs(k.s.total - d.s.total) <= SAME_TOLERANCE);
+    if (!dup) kept.push(d);
+  }
+  const dropped = count - kept.length;
+  if (kept.length === 1) return { ...kept[0].s, count, parts: [kept[0].s.total], dropped, mode: "same", confident: true };
+  const parts = kept.map((k) => k.s.total);
   const total = parts.reduce((a, b) => a + b, 0);
-  const summaryIdx = parts.findIndex((p) => Math.abs(p - (total - p)) <= SUMMARY_TOLERANCE);
-  if (summaryIdx >= 0) return { ...list[summaryIdx], count: list.length, parts, mode: "summary" };
-  return { base: total, vatExclusive: false, total, currency: "KRW", count: list.length, parts, mode: "sum" };
+  const oneType = kept.every((k) => k.type === kept[0].type);
+  return { base: total, vatExclusive: false, total, currency: "KRW", count, parts, dropped, mode: oneType ? "sum" : "mixed", confident: oneType };
 }
 
 export interface AccountSuggestion {

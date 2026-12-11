@@ -122,8 +122,12 @@ import {
 /** 여러 장을 합친 금액이면 어떻게 합쳤는지 덧붙인다 — 직원이 장마다 금액을 맞춰 볼 수 있게. */
 function ocrCountNote(s: CombinedAmountSuggestion): string {
   if (s.count <= 1) return "";
+  const won = (n: number) => n.toLocaleString("ko-KR");
+  const drop = s.dropped > 0 && s.mode !== "summary" ? ` · 같은 금액 다른 서류 ${s.dropped}장 뺌` : "";
   if (s.mode === "summary") return ` · 서류 ${s.count}장 중 합계 계산서 기준`;
-  return ` · 서류 ${s.count}장 합계(${s.parts.map((p) => p.toLocaleString("ko-KR")).join(" + ")})`;
+  if (s.mode === "same") return ` · 서류 ${s.count}장이 같은 거래`;
+  if (s.mode === "mixed") return ` · 종류가 다른 서류 합계(${s.parts.map(won).join(" + ")}) — 맞는지 확인 후 적용${drop}`;
+  return ` · 서류 ${s.parts.length}장 합계(${s.parts.map(won).join(" + ")})${drop}`;
 }
 
 // 은행 목록은 @/lib/banks — 사진(OCR)에서 읽은 은행 이름도 같은 목록으로 맞춘다.
@@ -540,6 +544,8 @@ export default function DepositRequestForm({ initialCompanies, myCategories = []
     .filter((x): x is OcrFields => !!x);
   // 금액은 여러 장을 합친다(묶음 계산서가 있으면 그 장만) — lib/ocr/suggest combineAmountSuggestions
   const ocrAmount = combineAmountSuggestions(ocrAttached);
+  // 종류가 섞인 서류 합계는 자동으로 채우지 않는다(같은 거래 서류를 겹쳐 더했을 수 있다) — 「적용」 칩으로만.
+  const autoOcrAmount = ocrAmount?.confident ? ocrAmount : null;
   const ocrAccount = ocrAttached.map(suggestAccount).find((x): x is AccountSuggestion => !!x) ?? null;
   const ocrUsd = ocrAttached.map(ocrUsdAmount).find((x): x is number => x != null) ?? null;
   const foreignFields = ocrAmount
@@ -624,27 +630,27 @@ export default function DepositRequestForm({ initialCompanies, myCategories = []
     {
       const current = { title: "", company: "", dueDate: "", account: "", category: "", amount: fillKey.amount(supplyAmount, currency) };
       const decision = decideOcrAmount({
-        fills, current, supplyAmount, amountTouched, currency, amount: currentFinal, planFinal, ocrAmount, ocrUsd,
+        fills, current, supplyAmount, amountTouched, currency, amount: currentFinal, planFinal, ocrAmount: autoOcrAmount, ocrUsd,
         freelancer: freelancerDeduction, recurring: !!prefill, done: done.has("amount"),
         pendingSubmit: !!pendingSubmit, isSubmitting,
       });
       if (decision === "markDone") {
         // 최종액이 같으면 부가세 방식과 계획 출처를 그대로 두고 1회 처리를 마친다.
         done.add("amount");
-      } else if (ocrAmount && (decision === "replacePlan" || decision === "fillEmpty")) {
+      } else if (autoOcrAmount && (decision === "replacePlan" || decision === "fillEmpty")) {
         done.add("amount");
-        setVatIncluded(ocrAmount.vatExclusive);
-        setSupplyAmount(ocrAmount.base);
-        setAmountDisplay(formatAmount(ocrAmount.base));
-        setValue("amount", calcDepositAmount(ocrAmount.base, "KRW", ocrAmount.vatExclusive, freelancerDeduction), { shouldValidate: true });
-        rec = recordFill(rec, "amount", "ocr", fillKey.amount(ocrAmount.base, "KRW"));
+        setVatIncluded(autoOcrAmount.vatExclusive);
+        setSupplyAmount(autoOcrAmount.base);
+        setAmountDisplay(formatAmount(autoOcrAmount.base));
+        setValue("amount", calcDepositAmount(autoOcrAmount.base, "KRW", autoOcrAmount.vatExclusive, freelancerDeduction), { shouldValidate: true });
+        rec = recordFill(rec, "amount", "ocr", fillKey.amount(autoOcrAmount.base, "KRW"));
         if (decision === "replacePlan") {
           const sourceFile = files.find((file) => {
             const fields = ocrResults.find((r) => r.fileId === file.id)?.fields;
             return fields && !!suggestAmountKRW(fields);
           });
           const docLabel = sourceFile?.documentType ? DOCUMENT_TYPE_OPTIONS.find((o) => o.value === sourceFile.documentType)?.label ?? sourceFile.documentType : null;
-          toast.success(`첨부 서류${ocrAmount.count > 1 ? ` ${ocrAmount.count}장` : docLabel ? `(${docLabel})` : ""} 금액 ${formatAmount(ocrFinal!)}원${ocrAmount.vatExclusive ? `(공급가 ${formatAmount(ocrAmount.base)} + 부가세)` : ""}으로 바꿨어요 · 계획 ${formatWon(selectedPlan?.amount ?? currentFinal)}`);
+          toast.success(`첨부 서류${autoOcrAmount.count > 1 ? ` ${autoOcrAmount.count}장` : docLabel ? `(${docLabel})` : ""} 금액 ${formatAmount(ocrFinal!)}원${autoOcrAmount.vatExclusive ? `(공급가 ${formatAmount(autoOcrAmount.base)} + 부가세)` : ""}으로 바꿨어요 · 계획 ${formatWon(selectedPlan?.amount ?? currentFinal)}`);
         } else filled.push("금액");
       } else if (decision === "fillUsd" && ocrUsd != null) {
         // 달러 문서 — 폼을 달러로 바꾸고 넣는다(통화 바꾸기와 같은 정리: 선지급 금액 지정은 원화 건만).
@@ -687,7 +693,7 @@ export default function DepositRequestForm({ initialCompanies, myCategories = []
     }
     // 새로 읽힌 값이 생길 때만 본다. 폼 값은 조건 판단에만 쓰고(칸마다 한 번), 바뀔 때마다 다시 돌 필요는 없다.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [readingCount, ocrAmount?.base, ocrAmount?.vatExclusive, ocrAmount?.currency, ocrUsd, ocrAccount?.accountNumber, ocrAccount?.accountHolder, ocrAccount?.bankName]);
+  }, [readingCount, ocrAmount?.base, ocrAmount?.confident, ocrAmount?.vatExclusive, ocrAmount?.currency, ocrUsd, ocrAccount?.accountNumber, ocrAccount?.accountHolder, ocrAccount?.bankName]);
 
   // 지금 띠를 보여 줄 칸 — 채운 값 그대로인 칸만.
   const watchedTitle = watch("title");
