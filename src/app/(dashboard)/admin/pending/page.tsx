@@ -19,16 +19,7 @@ interface PendingPageProps {
   searchParams: Promise<Record<string, string | string[] | undefined>>;
 }
 
-async function getPendingExpenses(company?: string): Promise<PendingExpense[]> {
-  const user = await getCachedCurrentUser();
-  if (!user) {
-    redirect("/login");
-  }
-
-  if (user.role !== "ADMIN") {
-    redirect("/");
-  }
-
+async function getPendingExpenses(user: NonNullable<Awaited<ReturnType<typeof getCachedCurrentUser>>>, company?: string): Promise<PendingExpense[]> {
   const result = await getExpenses(
     {
       page: 1,
@@ -67,12 +58,16 @@ async function getPendingExpenses(company?: string): Promise<PendingExpense[]> {
 // ---------------------------------------------------------------------------
 
 export default async function AdminPendingPage({ searchParams }: PendingPageProps) {
+  const user = await getCachedCurrentUser();
+  if (!user) redirect("/login");
+  if (user.role !== "ADMIN") redirect("/");
+
   const resolvedParams = await searchParams;
   const company = typeof resolvedParams.company === "string" ? resolvedParams.company : undefined;
   const [expenses, remainingPayments, unrequested] = await Promise.all([
-    getPendingExpenses(company),
+    getPendingExpenses(user, company),
     getPendingRemainingPayments(company),
-    getUnrequestedRemainingPayments(company),
+    getUnrequestedRemainingPayments(user.id, company),
   ]);
 
   return (

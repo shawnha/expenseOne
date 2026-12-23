@@ -850,7 +850,8 @@ export async function getPendingRemainingPayments(company?: string) {
  * ⚠️ 잔금을 새 입금요청으로 따로 올려 이미 낸 경우가 있다. 그대로 또 보내지 않도록
  * 같은 법인에서 같은 계좌로 나중에 올라온 요청을 함께 돌려준다. 여기서 바로 승인하게 만들지 않는다.
  */
-export async function getUnrequestedRemainingPayments(company?: string) {
+export async function getUnrequestedRemainingPayments(userId: string, company?: string) {
+  const companyFilter = company ? sql`WHERE c.slug = ${company}` : sql.empty();
   const conditions = [
     eq(expenses.type, "DEPOSIT_REQUEST"),
     eq(expenses.status, "APPROVED"),
@@ -858,12 +859,8 @@ export async function getUnrequestedRemainingPayments(company?: string) {
     lt(expenses.prePaidPercentage, 100),
     eq(expenses.remainingPaymentRequested, false),
     eq(expenses.remainingPaymentApproved, false),
+    sql`${expenses.companyId} IN (SELECT c.id FROM (${visibleExpenseCompanies(userId)}) c ${companyFilter})`,
   ];
-  if (company) {
-    const { getCompanyBySlug } = await import("@/services/company.service");
-    const companyRow = await getCompanyBySlug(company);
-    if (companyRow) conditions.push(eq(expenses.companyId, companyRow.id));
-  }
   const rows = await db
     .select({
       id: expenses.id,

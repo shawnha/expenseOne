@@ -6,6 +6,7 @@ import { getCachedCurrentUser } from "@/lib/supabase/cached";
 import { PlanError, toSafeError } from "@/lib/plans/errors";
 import { isCostPlanningAllowed } from "@/lib/plans/flag";
 import { getPlanDetail, type PlanDetail } from "@/services/plan.service";
+import { boardQuerySchema, PLAN_BOARD_QUERY_KEYS } from "@/lib/validations/plan";
 import { PlanDetailView } from "@/components/plans/plan-detail";
 
 // ---------------------------------------------------------------------------
@@ -23,9 +24,10 @@ const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 
 interface PlanDetailPageProps {
   params: Promise<{ id: string }>;
+  searchParams: Promise<Record<string, string | string[] | undefined>>;
 }
 
-export default async function PlanDetailPage({ params }: PlanDetailPageProps) {
+export default async function PlanDetailPage({ params, searchParams }: PlanDetailPageProps) {
   const user = await getCachedCurrentUser();
   if (!user) redirect("/login");
   if (!(await isCostPlanningAllowed(user.id))) notFound();
@@ -45,9 +47,22 @@ export default async function PlanDetailPage({ params }: PlanDetailPageProps) {
     throw toSafeError(err);
   }
 
+  const { returnSearch } = await searchParams;
+  let backHref = "/plans";
+  if (typeof returnSearch === "string" && returnSearch.length <= 4096) {
+    const original = new URLSearchParams(returnSearch);
+    const query = new URLSearchParams();
+    for (const key of PLAN_BOARD_QUERY_KEYS) {
+      const value = original.get(key);
+      if (value) query.set(key, value);
+    }
+    const parsed = boardQuerySchema.safeParse(Object.fromEntries(query));
+    if (parsed.success && parsed.data.search) backHref = `/plans?${query.toString()}`;
+  }
+
   return (
     <>
-      <PlanDetailView detail={detail} />
+      <PlanDetailView detail={detail} backHref={backHref} />
       {user.role === "ADMIN" && detail.plan.status !== "CANCELLED" && (
         <div className="mt-4 max-w-4xl">
           <Suspense fallback={null}>

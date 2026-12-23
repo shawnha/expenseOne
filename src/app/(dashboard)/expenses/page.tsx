@@ -6,11 +6,12 @@ import { ExpenseReviewNavigation, SettlementReviewLink } from "@/components/expe
 import { ExpenseFilters } from "@/components/expenses/expense-filters";
 import { ExpenseTable } from "@/components/expenses/expense-table";
 import { Pagination } from "@/components/expenses/pagination";
+import { RemainingBalanceSection } from "@/components/expenses/remaining-balance-section";
 import { PendingSection, RestListHeading } from "@/components/expenses/pending-section";
 import { Plus, Repeat } from "lucide-react";
 import { getCachedCurrentUser } from "@/lib/supabase/cached";
 import { expenseListPeriod } from "@/lib/expenses/list-period";
-import { getCompanyExpenses, getExpenses } from "@/services/expense.service";
+import { getCompanyExpenses, getExpenses, getUnrequestedRemainingPayments } from "@/services/expense.service";
 import { getBundleSummary } from "@/services/expense-bundle.service";
 import { BundleHeader } from "@/components/expenses/bundle-header";
 import { getSettlementCompanies } from "@/services/brand-settlement.service";
@@ -67,7 +68,9 @@ async function getExpensesData(
     // 묶음은 한 줄로 접어 보인다. 묶음을 펼쳐 볼 때(bundle)는 접지 않는다.
     ...(bundle ? { bundle } : { collapseBundles: true as const }),
   };
-  const [result, pendingResult] = await Promise.race([
+  // 잔금은 일반 비용 목록의 날짜 범위와 무관하게 조회한다.
+  const showBalances = companyView && !bundle && page === 1 && !status && !search && !category && !freelancer && (!type || type === "DEPOSIT_REQUEST");
+  const listPromise = Promise.race([
     Promise.all([
       companyView ? getCompanyExpenses(listQuery, user.id) : getExpenses(listQuery, user.id, user.role),
       // 처리 대기는 선택한 기간 안에서 첫 페이지에 모은다.
@@ -95,7 +98,11 @@ async function getExpensesData(
         ]);
       }, QUERY_TIMEOUT_MS);
     }),
-  ]).finally(() => clearTimeout(timer)); // 쿼리가 먼저 끝나면 뒤늦은 "timeout" 오탐 로그를 막는다(레이아웃과 같은 방식).
+  ]).finally(() => clearTimeout(timer)); // 뒤늦은 timeout 로그 방지
+  const [[result, pendingResult], balances] = await Promise.all([
+    listPromise,
+    showBalances ? getUnrequestedRemainingPayments(user.id, company) : [],
+  ]);
 
   const toRow = (item: (typeof result.data)[number]) => ({
     id: item.id,
@@ -129,6 +136,8 @@ async function getExpensesData(
     pending: pendingResult ? { expenses: pendingResult.data.map(toRow), total: pendingResult.meta.total } : null,
     splitPending,
     bundle,
+    balances,
+    showBalances,
   };
 }
 
@@ -141,7 +150,7 @@ export default async function ExpensesPage({ searchParams }: ExpensesPageProps) 
   const companyView = resolvedParams.view === "company";
   const companyOptions = companyView ? await getSettlementCompanies(user.id) : undefined;
   if (companyOptions?.length === 0) notFound();
-  const { expenses, meta, pending, splitPending, bundle: bundleId } = await getExpensesData(resolvedParams, user, companyView);
+  const { expenses, meta, pending, splitPending, bundle: bundleId, balances, showBalances } = await getExpensesData(resolvedParams, user, companyView);
   const bundleSummary = bundleId ? await getBundleSummary(bundleId) : null;
   const currentUserId = user.id;
   const hasPending = (pending?.expenses.length ?? 0) > 0;
@@ -189,6 +198,7 @@ export default async function ExpensesPage({ searchParams }: ExpensesPageProps) 
 
       {/* 처리 대기 */}
       {pending && <PendingSection expenses={pending.expenses} total={pending.total} currentUserId={currentUserId} />}
+      {showBalances && <RemainingBalanceSection items={balances} companyView />}
       {/* 2페이지부터는 위 칸이 없어도 아래 목록은 처리 대기를 뺀 것이라 머리를 그대로 단다. */}
       {splitPending && (hasPending || meta.page > 1) && <RestListHeading />}
 

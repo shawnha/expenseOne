@@ -741,9 +741,12 @@ function parseChangeEntries(raw: unknown): ChangeEntry[] {
   });
 }
 
+const PLAN_SEARCH_PAGE_SIZE = 50;
+
 interface CardFilters {
-  fromDate: string;
-  toDate: string;
+  range?: { fromDate: string; toDate: string };
+  search?: string;
+  searchPage?: number;
   companyId?: string;
   projectId?: string;
   brandId?: string;
@@ -757,6 +760,17 @@ interface CardFilters {
  * 보드와 목록은 조회 범위를 쓴다. 수정 여부는 별도로 내려준다.
  */
 async function loadPlanCards(tx: PlanTx, access: PlanAccess, f: CardFilters): Promise<PlanCard[]> {
+  const pattern = f.search ? containsPattern(f.search) : null;
+  const dateFilter = f.range
+    ? sql` AND p.planned_date >= ${f.range.fromDate}::date AND p.planned_date < ${f.range.toDate}::date`
+    : sql``;
+  const searchFilter = pattern ? sql` AND (
+    p.title ILIKE ${pattern} OR p.vendor_name ILIKE ${pattern} OR p.description ILIKE ${pattern}
+    OR j.name ILIKE ${pattern} OR b.name ILIKE ${pattern} OR u.name ILIKE ${pattern} OR c.name ILIKE ${pattern}
+  )` : sql``;
+  const orderAndPage = pattern
+    ? sql`ORDER BY p.planned_date DESC, p.id LIMIT ${PLAN_SEARCH_PAGE_SIZE + 1} OFFSET ${((f.searchPage ?? 1) - 1) * PLAN_SEARCH_PAGE_SIZE}`
+    : sql`ORDER BY (p.paid_at IS NOT NULL), p.planned_date, p.created_at`;
   const statusFilter = f.status === "ALL" ? sql`` : sql` AND p.status = 'PLANNED'`;
   const companyFilter = f.companyId ? sql` AND p.company_id = ${f.companyId}::uuid` : sql``;
   const projectFilter = f.projectId ? sql` AND p.project_id = ${f.projectId}::uuid` : sql``;
@@ -836,10 +850,8 @@ async function loadPlanCards(tx: PlanTx, access: PlanAccess, f: CardFilters): Pr
         ) n ON true
         LEFT JOIN LATERAL (SELECT ${unseenChangesSql(access.userId, sql`p.id`)} AS changes) ch ON true
        WHERE p.deleted_at IS NULL AND j.deleted_at IS NULL
-         AND p.planned_date >= ${f.fromDate}::date AND p.planned_date < ${f.toDate}::date
-         AND ${projectReadScopeSql(access, sql`p.project_id`)}${statusFilter}${companyFilter}${projectFilter}${brandFilter}${brandNameFilter}
-       -- 지급 완료는 달 안에서 맨 아래로(0025). 보드·목록이 같은 순서를 쓴다.
-       ORDER BY (p.paid_at IS NOT NULL), p.planned_date, p.created_at`),
+         AND ${projectReadScopeSql(access, sql`p.project_id`)}${dateFilter}${statusFilter}${companyFilter}${projectFilter}${brandFilter}${brandNameFilter}${searchFilter}
+       ${orderAndPage}`),
   );
 
   return rows.map((r) => {
@@ -904,11 +916,12 @@ export interface BoardResult {
   from: string;
   monthCount: number;
   months: BoardMonth[];
+  searchResults?: { items: PlanCard[]; page: number; hasMore: boolean };
   isExecutive: boolean;
   companies: CompanyOption[];
   projects: BoardProject[];
   brands: BrandOption[];
-  /** 지난번 본 뒤 다른 사람이 바꾼 계획(보이는 달과 무관하게 전부). 보드 위 알림 띠. */
+  /** 지난번 본 뒤 다른 사람이 바꾼 계획(보이는 달과 무관하게 전부). 검색 화면에서는 생략한다. */
   changes: UnseenPlanSummary;
 }
 
@@ -975,8 +988,9 @@ export async function getBoard(actor: PlanActorInput, query: BoardQueryInput): P
     const from = query.from ?? currentMonthKST();
     const range = monthRange(from, query.months);
     const items = await loadPlanCards(tx, access, {
-      fromDate: range.fromDate,
-      toDate: range.toDate,
+      range: query.search ? undefined : range,
+      search: query.search,
+      searchPage: query.searchPage,
       companyId: query.companyId,
       projectId: query.projectId,
       brandId: query.brandId,
@@ -990,7 +1004,12 @@ export async function getBoard(actor: PlanActorInput, query: BoardQueryInput): P
     return {
       from,
       monthCount: range.keys.length,
-      months: groupByMonth(items, range.keys),
+      months: groupByMonth(query.search ? [] : items, range.keys),
+      searchResults: query.search ? {
+        items: items.slice(0, PLAN_SEARCH_PAGE_SIZE),
+        page: query.searchPage ?? 1,
+        hasMore: items.length > PLAN_SEARCH_PAGE_SIZE,
+      } : undefined,
       isExecutive: access.isExecutive,
       companies,
       projects: projects.map((p) => ({
@@ -1004,27 +1023,32 @@ export async function getBoard(actor: PlanActorInput, query: BoardQueryInput): P
         canDelete: p.canManageMembers && (access.isExecutive || p.createdById === actor.id),
       })),
       brands,
-      changes: await loadUnseenSummary(tx, access),
+      changes: query.search
+        ? { total: 0, counts: { NEW: 0, UPDATED: 0, CANCELLED: 0 }, items: [] }
+        : await loadUnseenSummary(tx, access),
     };
   }, { readOnly: true });
 }
 
 /** 평평한 목록(같은 필터). 보드와 달리 달로 묶지 않는다. */
-export async function listPlanItems(actor: PlanActorInput, query: BoardQueryInput): Promise<{ items: PlanCard[] }> {
+export async function listPlanItems(actor: PlanActorInput, query: BoardQueryInput): Promise<{ items: PlanCard[]; hasMore?: boolean }> {
   return withPlanTx(async (tx) => {
     const access = await loadAccess(tx, actorAccess(actor));
     const from = query.from ?? currentMonthKST();
     const range = monthRange(from, query.months);
     const items = await loadPlanCards(tx, access, {
-      fromDate: range.fromDate,
-      toDate: range.toDate,
+      range: query.search ? undefined : range,
+      search: query.search,
+      searchPage: query.searchPage,
       companyId: query.companyId,
       projectId: query.projectId,
       brandId: query.brandId,
       brandName: query.brandName,
       status: query.status,
     });
-    return { items };
+    return query.search
+      ? { items: items.slice(0, PLAN_SEARCH_PAGE_SIZE), hasMore: items.length > PLAN_SEARCH_PAGE_SIZE }
+      : { items };
   }, { readOnly: true });
 }
 

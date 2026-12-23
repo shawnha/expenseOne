@@ -4,9 +4,10 @@ import { getCachedCurrentUser } from "@/lib/supabase/cached";
 import { currentMonthKST } from "@/lib/plans/diff";
 import { toSafeError } from "@/lib/plans/errors";
 import { isCostPlanningAllowed } from "@/lib/plans/flag";
-import { boardQuerySchema } from "@/lib/validations/plan";
+import { boardQuerySchema, PLAN_BOARD_QUERY_KEYS } from "@/lib/validations/plan";
 import { getBoard, type BoardResult } from "@/services/plan.service";
 import { MonthBoard } from "@/components/plans/month-board";
+import { PlanSearchResults } from "@/components/plans/plan-search-results";
 import { PlanToolbar } from "@/components/plans/plan-toolbar";
 import { PlanCreateButton } from "@/components/plans/plan-dialog";
 import { ChangeBanner } from "@/components/plans/change-banner";
@@ -24,9 +25,6 @@ export const dynamic = "force-dynamic";
 
 export const metadata: Metadata = { title: "비용계획" };
 
-/** 보드가 읽는 쿼리 값만 추린다. 배열로 들어온 중복 파라미터는 버린다. */
-const QUERY_KEYS = ["from", "companyId", "projectId", "brandId", "brandName", "status"] as const;
-
 interface PlansPageProps {
   searchParams: Promise<Record<string, string | string[] | undefined>>;
 }
@@ -37,8 +35,9 @@ export default async function PlansPage({ searchParams }: PlansPageProps) {
   if (!(await isCostPlanningAllowed(user.id))) notFound();
 
   const params = await searchParams;
+  // 보드가 읽는 쿼리 값만 추린다. 배열로 들어온 중복 파라미터는 버린다.
   const raw: Record<string, string> = {};
-  for (const key of QUERY_KEYS) {
+  for (const key of PLAN_BOARD_QUERY_KEYS) {
     const value = params[key];
     if (typeof value === "string" && value !== "") raw[key] = value;
   }
@@ -78,17 +77,21 @@ export default async function PlansPage({ searchParams }: PlansPageProps) {
       </header>
 
       {/* 지난번 보신 뒤 다른 사람이 추가·수정·취소한 계획(0027) — 비용계획에서 제일 먼저 봐야 할 것 */}
-      <ChangeBanner summary={board.changes} />
+      {!board.searchResults && <ChangeBanner summary={board.changes} />}
 
-      <PlanToolbar board={board} currentMonth={currentMonth} />
+      <PlanToolbar board={board} currentMonth={currentMonth} search={query.search} />
 
-      <MonthBoard
-        board={board}
-        showCompany={!query.companyId}
-        companyId={query.companyId}
-        projectId={query.projectId}
-        currentMonth={currentMonth}
-      />
+      {board.searchResults ? (
+        <PlanSearchResults results={board.searchResults} search={query.search ?? ""} params={raw} />
+      ) : (
+        <MonthBoard
+          board={board}
+          showCompany={!query.companyId}
+          companyId={query.companyId}
+          projectId={query.projectId}
+          currentMonth={currentMonth}
+        />
+      )}
     </div>
   );
 }
