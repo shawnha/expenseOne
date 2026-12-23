@@ -10,9 +10,10 @@ import { cn } from "@/lib/utils";
 interface RequestRemainingButtonProps {
   expenseId: string;
   className?: string;
+  delegated?: boolean;
 }
 
-export function RequestRemainingButton({ expenseId, className }: RequestRemainingButtonProps) {
+export function RequestRemainingButton({ expenseId, className, delegated = false }: RequestRemainingButtonProps) {
   const router = useRouter();
   const [isLoading, setIsLoading] = useState(false);
 
@@ -53,7 +54,7 @@ export function RequestRemainingButton({ expenseId, className }: RequestRemainin
           요청 중...
         </>
       ) : (
-        "후지급 요청"
+        delegated ? "후지급 요청 대행" : "후지급 요청"
       )}
     </Button>
   );

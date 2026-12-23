@@ -6,6 +6,8 @@ import { revalidatePath } from "next/cache";
 import { requireAuth, errorResponse, handleError, validateOrigin, validateUUID } from "@/lib/api-utils";
 import { db } from "@/lib/db";
 import { expenses, users } from "@/lib/db/schema";
+import { hasExpenseDelegationAccess } from "@/lib/db/expense-company-access";
+import { canRequestRemainingFor } from "@/lib/expense-edit-access";
 import { eq, and } from "drizzle-orm";
 import { createNotification } from "@/services/notification.service";
 import { notifySlackRemainingPaymentRequest } from "@/services/slack.service";
@@ -35,8 +37,10 @@ export async function POST(request: NextRequest, context: RouteContext) {
     }
 
     // Only the submitter can request remaining payment
-    if (expense.submittedById !== user.id) {
-      return errorResponse("FORBIDDEN", "본인의 비용만 후지급 요청할 수 있습니다.");
+    const canDelegate = expense.submittedById !== user.id &&
+      await hasExpenseDelegationAccess(user.id, expense.companyId);
+    if (!canRequestRemainingFor(expense, { ...user, canDelegate })) {
+      return errorResponse("FORBIDDEN", "본인 또는 담당 법인의 비용만 후지급 요청할 수 있습니다.");
     }
 
     // 후지급은 입금요청에만 있는 흐름이다. 법카 건은 제출 즉시 APPROVED라, 선지급
@@ -64,7 +68,7 @@ export async function POST(request: NextRequest, context: RouteContext) {
       return errorResponse("VALIDATION_ERROR", "이미 후지급 요청이 되었습니다.");
     }
 
-    const updated = await recordRemainingPaymentAction(id, "request");
+    const updated = await recordRemainingPaymentAction(id, "request", user);
 
     if (!updated) {
       return errorResponse("VALIDATION_ERROR", "비용 상태가 변경되었습니다. 페이지를 새로고침해주세요.");
@@ -77,8 +81,8 @@ export async function POST(request: NextRequest, context: RouteContext) {
       .where(and(eq(users.role, "ADMIN"), eq(users.isActive, true)));
 
     // 계산은 lib/utils/pre-paid 한 곳에서 — 금액으로 정한 선지급이면 그 금액 그대로 뺀다.
-    const prePaidFixedAmount = await getPrePaidFixedAmount(expense.id);
-    const split = prePaidSplit({ ...expense, prePaidFixedAmount });
+    const prePaidFixedAmount = await getPrePaidFixedAmount(updated.id);
+    const split = prePaidSplit({ ...updated, prePaidFixedAmount });
     const remainingAmount = split?.remainingAmount ?? 0;
 
     const appUrl = process.env.NEXT_PUBLIC_APP_URL || "http://localhost:3000";

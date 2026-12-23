@@ -45,6 +45,7 @@ export const EDIT_FIELD_POLICY = {
   branch: "record",
   // 비관리자가 보낸 status는 updateExpense가 원래 무시한다
   status: "ignored",
+  resubmit: "ignored",
 } as const satisfies Record<keyof UpdateExpenseInput, EditFieldPolicy>;
 
 type Policy = typeof EDIT_FIELD_POLICY;

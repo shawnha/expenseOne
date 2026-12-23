@@ -4,7 +4,7 @@
  */
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { canDeleteAttachment, canEditExpense, canUploadAttachment } from "./expense-edit-access";
+import { canDeleteAttachment, canEditExpense, canUploadAttachment, canRequestRemainingFor } from "./expense-edit-access";
 
 const owner = { id: "u-owner", role: "MEMBER" as const };
 const other = { id: "u-other", role: "MEMBER" as const };
@@ -72,5 +72,28 @@ describe("첨부 권한", () => {
     assert.equal(canDeleteAttachment(att, exp({ status: "REJECTED" }), admin), false);
     // 관리자가 올린 파일을 작성자가 지울 수는 없다(올린 사람 기준 — 예전 규칙 그대로)
     assert.equal(canDeleteAttachment({ uploadedById: admin.id }, exp(), owner), false);
+  });
+});
+
+describe("담당 법인 대행 권한", () => {
+  const leader = { ...other, canDelegate: true };
+  it("담당 법인의 대기·반려 입금요청을 수정하고 증빙을 추가한다", () => {
+    for (const status of ["SUBMITTED", "REJECTED"]) {
+      assert.equal(canEditExpense(exp({ status }), leader), true);
+      assert.equal(canUploadAttachment(exp({ status }), leader), true);
+      assert.equal(canEditExpense(exp({ status }), other), false);
+    }
+    for (const status of ["APPROVED", "CANCELLED"]) {
+      assert.equal(canEditExpense(exp({ status }), leader), false);
+    }
+    assert.equal(canEditExpense(exp({ type: "CORPORATE_CARD" }), leader), false);
+    assert.equal(canEditExpense(exp({ type: "REFUND" }), leader), false);
+  });
+
+  it("후지급 요청은 작성자, 담당 법인 리더, 관리자에게 허용된다", () => {
+    assert.equal(canRequestRemainingFor(exp(), owner), true);
+    assert.equal(canRequestRemainingFor(exp(), leader), true);
+    assert.equal(canRequestRemainingFor(exp(), admin), true);
+    assert.equal(canRequestRemainingFor(exp(), other), false);
   });
 });

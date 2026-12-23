@@ -1,11 +1,12 @@
 import { db } from "@/lib/db";
 import { canDeleteAttachment, canUploadAttachment } from "@/lib/expense-edit-access";
+import { hasExpenseDelegationAccess, canActForExpenseCompany } from "@/lib/db/expense-company-access";
 import { attachments, expenses } from "@/lib/db/schema";
-import { eq, sum } from "drizzle-orm";
+import { and, eq, inArray, sql, sum } from "drizzle-orm";
 import { createClient as createServerClient } from "@supabase/supabase-js";
 
 // Service-role client for Storage operations (bypasses RLS)
-function getStorageClient() {
+export function getStorageClient() {
   return createServerClient(
     process.env.NEXT_PUBLIC_SUPABASE_URL!,
     process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!,
@@ -146,7 +147,7 @@ export async function uploadAttachment(params: {
 
   // 4. Verify expense exists AND the uploader may attach (작성자 또는 관리자 — lib/expense-edit-access.ts)
   const [expense] = await db
-    .select({ id: expenses.id, submittedById: expenses.submittedById, status: expenses.status, type: expenses.type })
+    .select({ id: expenses.id, companyId: expenses.companyId, submittedById: expenses.submittedById, status: expenses.status, type: expenses.type })
     .from(expenses)
     .where(eq(expenses.id, expenseId));
 
@@ -159,7 +160,8 @@ export async function uploadAttachment(params: {
   // receipts (e.g. 영수증 보충), and corporate-card entries are
   // auto-APPROVED at creation so the initial upload has to land here too.
   // Audit trail is preserved by the delete restriction below.
-  if (!canUploadAttachment(expense, { id: uploadedById, role: uploaderRole })) {
+  const canDelegate = await hasExpenseDelegationAccess(uploadedById, expense.companyId);
+  if (!canUploadAttachment(expense, { id: uploadedById, role: uploaderRole, canDelegate })) {
     throw new AppError(
       "FORBIDDEN",
       expense.status === "REJECTED" || expense.status === "CANCELLED"
@@ -195,9 +197,7 @@ export async function uploadAttachment(params: {
   } = supabase.storage.from(STORAGE_BUCKET).getPublicUrl(fileKey);
 
   // 7. Save to DB
-  const [attachment] = await db
-    .insert(attachments)
-    .values({
+  const values = {
       expenseId,
       documentType,
       fileName: file.name,
@@ -206,8 +206,27 @@ export async function uploadAttachment(params: {
       fileSize: file.size,
       mimeType: file.type,
       uploadedById,
-    })
-    .returning();
+  };
+  if (uploaderRole !== "ADMIN" && (expense.submittedById !== uploadedById || expense.status === "REJECTED")) {
+    try {
+      return await db.transaction(async (tx) => {
+        const [current] = await tx.select({ id: expenses.id }).from(expenses).where(and(
+          eq(expenses.id, expenseId),
+          eq(expenses.companyId, expense.companyId),
+          eq(expenses.type, "DEPOSIT_REQUEST"),
+          inArray(expenses.status, ["SUBMITTED", "REJECTED"]),
+          canActForExpenseCompany(uploadedById, sql`${expenses.companyId}`),
+        )).for("update");
+        if (!current) throw new AppError("FORBIDDEN", "비용 상태나 담당 법인 권한이 변경되었습니다.");
+        const [attachment] = await tx.insert(attachments).values(values).returning();
+        return attachment;
+      });
+    } catch (error) {
+      await supabase.storage.from(STORAGE_BUCKET).remove([fileKey]).catch(() => undefined);
+      throw error;
+    }
+  }
+  const [attachment] = await db.insert(attachments).values(values).returning();
 
   return attachment;
 }
@@ -234,11 +253,13 @@ export async function deleteAttachment(
   // 영수증을 교체하는 케이스가 있어 허용 — 새 영수증을 올린 뒤 옛 것을
   // 지우는 흐름을 막으면 사용자가 같은 비용에 영수증 2장을 남기게 된다.
   const [expense] = await db
-    .select({ status: expenses.status })
+    .select({ status: expenses.status, submittedById: expenses.submittedById, companyId: expenses.companyId })
     .from(expenses)
     .where(eq(expenses.id, attachment.expenseId));
 
-  if (!canDeleteAttachment(attachment, expense, actor)) {
+  if (!canDeleteAttachment(attachment, expense, actor) ||
+      (actor.role !== "ADMIN" && expense && expense.submittedById !== actor.id &&
+        !await hasExpenseDelegationAccess(actor.id, expense.companyId))) {
     throw new AppError(
       "FORBIDDEN",
       expense?.status === "REJECTED"
