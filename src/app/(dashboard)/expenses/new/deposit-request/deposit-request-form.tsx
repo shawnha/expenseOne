@@ -1127,6 +1127,12 @@ export default function DepositRequestForm({ initialCompanies, myCategories = []
         </div>
       </div>
 
+      {!prefill && !planId && (
+        <Link href="/expenses/new/deposit-request/utility-bills" className="glass flex min-h-11 items-center justify-between gap-3 px-4 py-3 text-sm font-medium text-[var(--apple-blue)] hover:underline">
+          전기요금 고지서 여러 건 올리기 <span aria-hidden="true">→</span>
+        </Link>
+      )}
+
       {prefill && (
         <div className="glass p-5">
           <p className="text-sm font-semibold text-[var(--apple-label)]">

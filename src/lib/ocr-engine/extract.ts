@@ -4,9 +4,9 @@
  */
 import Anthropic from "@anthropic-ai/sdk";
 import { zodOutputFormat } from "@anthropic-ai/sdk/helpers/zod";
-import { OCR_SYSTEM, SETTLEMENT_OCR_PROMPT, TAX_INVOICE_OCR_PROMPT, buildOcrPrompt, ocrModelSchema, settlementModelSchema, taxInvoiceModelSchema, toOcrFields, toSettlementOcrFields, toTaxInvoiceOcrFields, toRotation } from "./prompt";
+import { OCR_SYSTEM, SETTLEMENT_OCR_PROMPT, TAX_INVOICE_OCR_PROMPT, UTILITY_BILL_OCR_PROMPT, buildOcrPrompt, ocrModelSchema, settlementModelSchema, taxInvoiceModelSchema, toOcrFields, toSettlementOcrFields, toTaxInvoiceOcrFields, toUtilityBillOcrFields, utilityBillModelSchema, toRotation } from "./prompt";
 import { heicToJpeg, isHeicMime, makeOutputImage, rotateJpeg, tileImageForModel, toJpegForModel, type Degrees } from "./image";
-import type { OcrFields, OcrResult } from "./types";
+import type { OcrFields, OcrPurpose, OcrResult } from "./types";
 
 /** 모델 호출 실패 — 핸들러가 502로 매핑한다 */
 export class OcrUpstreamError extends Error {
@@ -57,7 +57,7 @@ export interface OcrEngineConfig {
   effort?: "low" | "medium" | "high";
   /** 프롬프트의 "이 파일은 ○○입니다" 앞부분 */
   context?: string;
-  purpose?: "tax-invoice" | "settlement";
+  purpose?: OcrPurpose;
   /** 모델 호출 전체 시한. 기본 30000 (maxDuration 60s 안에서 끝나도록) */
   deadlineMs?: number;
   /** 로그 훅. 기본은 console (usage → info "[ocr]", error → error "[ocr] ...") */
@@ -82,12 +82,16 @@ export function createOcrEngine(config: OcrEngineConfig): OcrEngine {
   const effort = config.effort ?? "low";
   const deadlineMs = config.deadlineMs ?? OCR_DEFAULT_DEADLINE_MS;
   const log = config.onLog ?? defaultOcrLog;
-  const taxInvoice = config.purpose === "tax-invoice";
-  const settlement = config.purpose === "settlement";
-  const prompt = taxInvoice ? TAX_INVOICE_OCR_PROMPT : settlement ? SETTLEMENT_OCR_PROMPT : buildOcrPrompt({ context: config.context });
-  const outputFormat = taxInvoice
-    ? zodOutputFormat(taxInvoiceModelSchema)
-    : settlement ? zodOutputFormat(settlementModelSchema) : zodOutputFormat(ocrModelSchema);
+  const { prompt, schema, toFields } = (() => {
+    switch (config.purpose) {
+      case "tax-invoice": return { prompt: TAX_INVOICE_OCR_PROMPT, schema: taxInvoiceModelSchema, toFields: (value: unknown) => toTaxInvoiceOcrFields(taxInvoiceModelSchema.parse(value)) };
+      case "settlement": return { prompt: SETTLEMENT_OCR_PROMPT, schema: settlementModelSchema, toFields: (value: unknown) => toSettlementOcrFields(settlementModelSchema.parse(value)) };
+      case "utility-bill": return { prompt: UTILITY_BILL_OCR_PROMPT, schema: utilityBillModelSchema, toFields: (value: unknown) => toUtilityBillOcrFields(utilityBillModelSchema.parse(value)) };
+      default: return { prompt: buildOcrPrompt({ context: config.context }), schema: ocrModelSchema, toFields: (value: unknown) => toOcrFields(ocrModelSchema.parse(value)) };
+    }
+  })();
+  const outputFormat = zodOutputFormat(schema);
+
 
   let client: Anthropic | null = null;
   function getClient(): Anthropic {
@@ -130,17 +134,11 @@ export function createOcrEngine(config: OcrEngineConfig): OcrEngine {
     if (response.stop_reason === "max_tokens") throw new OcrUpstreamError("증빙 인식 결과를 해석하지 못했습니다.");
     const textBlock = response.content.find((b): b is Anthropic.TextBlock => b.type === "text");
     try {
-      const output: unknown = JSON.parse(textBlock?.text ?? "");
-      if (taxInvoice) {
-        const data = taxInvoiceModelSchema.parse(output);
-        return { fields: toTaxInvoiceOcrFields(data), rotation: toRotation(data.text_top) };
-      }
-      if (settlement) {
-        const data = settlementModelSchema.parse(output);
-        return { fields: toSettlementOcrFields(data), rotation: toRotation(data.text_top) };
-      }
-      const data = ocrModelSchema.parse(output);
-      return { fields: toOcrFields(data), rotation: toRotation(data.text_top) };
+      const output = JSON.parse(textBlock?.text ?? "");
+      const fields = toFields(output);
+      const direction = output.text_top === "right" || output.text_top === "down" || output.text_top === "left"
+        ? output.text_top : "up";
+      return { fields, rotation: toRotation(direction) };
     } catch {
       throw new OcrUpstreamError("증빙 인식 결과를 해석하지 못했습니다.");
     }

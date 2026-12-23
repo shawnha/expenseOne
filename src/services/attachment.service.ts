@@ -116,6 +116,38 @@ export async function validateUploadFile(file: File): Promise<void> {
   }
 }
 
+/** 업로드한 파일의 첨부 레코드. 호출자가 적절한 권한과 파일 형식을 확인한 뒤 사용한다. */
+export async function storeExpenseAttachment(params: {
+  file: File;
+  expenseId: string;
+  fileKey: string;
+  documentType: string;
+  uploadedById: string;
+}) {
+  const { file, expenseId, fileKey, documentType, uploadedById } = params;
+  const bucket = getStorageClient().storage.from(STORAGE_BUCKET);
+  const { error } = await bucket.upload(fileKey, file, { contentType: file.type, upsert: false });
+  if (error) {
+    console.error("Supabase storage upload error:", error.message);
+    throw new AppError("INTERNAL_ERROR", "파일 업로드에 실패했습니다. 잠시 후 다시 시도해주세요.");
+  }
+  return {
+    expenseId,
+    documentType,
+    fileName: file.name,
+    fileKey,
+    fileUrl: bucket.getPublicUrl(fileKey).data.publicUrl,
+    fileSize: file.size,
+    mimeType: file.type,
+    uploadedById,
+  };
+}
+
+export async function discardExpenseAttachmentFile(fileKey: string) {
+  const { error } = await getStorageClient().storage.from(STORAGE_BUCKET).remove([fileKey]);
+  if (error) throw error;
+}
+
 // ---------------------------------------------------------------------------
 // uploadAttachment
 // ---------------------------------------------------------------------------
@@ -175,38 +207,7 @@ export async function uploadAttachment(params: {
   const sanitizedName = file.name.replace(/[^a-zA-Z0-9._-]/g, "_");
   const fileKey = `${expenseId}/${timestamp}_${sanitizedName}`;
 
-  const supabase = getStorageClient();
-  const { error: uploadError } = await supabase.storage
-    .from(STORAGE_BUCKET)
-    .upload(fileKey, file, {
-      contentType: file.type,
-      upsert: false,
-    });
-
-  if (uploadError) {
-    console.error("Supabase storage upload error:", uploadError.message);
-    throw new AppError(
-      "INTERNAL_ERROR",
-      `파일 업로드에 실패했습니다. 잠시 후 다시 시도해주세요.`,
-    );
-  }
-
-  // 6. Get public URL
-  const {
-    data: { publicUrl },
-  } = supabase.storage.from(STORAGE_BUCKET).getPublicUrl(fileKey);
-
-  // 7. Save to DB
-  const values = {
-      expenseId,
-      documentType,
-      fileName: file.name,
-      fileKey,
-      fileUrl: publicUrl,
-      fileSize: file.size,
-      mimeType: file.type,
-      uploadedById,
-  };
+  const values = await storeExpenseAttachment({ file, expenseId, fileKey, documentType, uploadedById });
   if (uploaderRole !== "ADMIN" && (expense.submittedById !== uploadedById || expense.status === "REJECTED")) {
     try {
       return await db.transaction(async (tx) => {
@@ -222,7 +223,7 @@ export async function uploadAttachment(params: {
         return attachment;
       });
     } catch (error) {
-      await supabase.storage.from(STORAGE_BUCKET).remove([fileKey]).catch(() => undefined);
+      await discardExpenseAttachmentFile(fileKey).catch(() => undefined);
       throw error;
     }
   }
