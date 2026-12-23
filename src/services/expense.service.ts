@@ -113,7 +113,7 @@ export async function createExpense(
   userEmail: string,
   userCompanyId?: string | null,
   /** 법카 묶음 올리기: 건마다 슬랙·푸시를 보내지 않는다(묶음이 끝나고 한 번 보낸다). 다른 호출은 기본값 그대로. */
-  opts: { skipNotify?: boolean } = {},
+  opts: { skipNotify?: boolean; initialAttachment?: typeof attachments.$inferInsert } = {},
 ) {
   const isCorporateCard = input.type === "CORPORATE_CARD";
   // 폼에서 고른 회사를 그대로 사용한다. 소속과 비용 귀속 법인이 다른 경우가
@@ -228,9 +228,10 @@ export async function createExpense(
   const expense = await db.transaction(async (tx) => {
     const [row] = await tx
       .insert(expenses)
-      .values(baseData as NewExpense)
+      .values({ ...baseData, id: opts.initialAttachment?.expenseId } as NewExpense)
       .returning();
     await writePrePaidFixed(tx, row.id, prePaidWrite);
+    if (opts.initialAttachment) await tx.insert(attachments).values(opts.initialAttachment);
     return row;
   });
 

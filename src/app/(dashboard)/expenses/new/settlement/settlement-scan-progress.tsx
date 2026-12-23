@@ -3,7 +3,7 @@ import { CheckCircle2, FileText, Loader2 } from "lucide-react";
 export type ScanStage = "queued" | "reading";
 
 /** 정산서를 읽는 동안 위쪽에 보이는 진행 안내. 움직임은 prefers-reduced-motion 이면 멈춘다. */
-export function SettlementScanProgress({ total, reading, queued }: { total: number; reading: number; queued: number }) {
+export function SettlementScanProgress({ total, reading, queued, documentLabel = "정산서" }: { total: number; reading: number; queued: number; documentLabel?: string }) {
   if (total === 0) return null;
   const pending = reading + queued;
   const finished = total - pending;
@@ -19,7 +19,7 @@ export function SettlementScanProgress({ total, reading, queued }: { total: numb
           <CheckCircle2 className="size-6 shrink-0 text-[var(--apple-blue)]" aria-hidden="true" />
         )}
         <div className="min-w-0 flex-1">
-          <p className="text-sm font-medium text-[var(--apple-label)]">{pending > 0 ? "정산서를 읽고 있어요" : "정산서 확인 완료"}</p>
+          <p className="text-sm font-medium text-[var(--apple-label)]">{pending > 0 ? `${documentLabel}를 읽고 있어요` : documentLabel === "정산서" ? "정산서 확인 완료" : `${documentLabel} 읽기 완료`}</p>
           <p className="mt-1 text-xs text-[var(--apple-secondary-label)]">
             {pending > 0 ? `읽는 중 ${reading}개 · 대기 ${queued}개` : "읽은 값은 제출 전에 꼭 확인해주세요."}
           </p>

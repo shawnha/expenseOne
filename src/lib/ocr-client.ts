@@ -7,6 +7,7 @@ import {
   OCR_DISABLED_CODE,
   OCR_MAX_UPLOAD_BYTES,
   type OcrDocType,
+  type OcrPurpose,
   type OcrResult,
 } from "@/lib/ocr/types";
 import { toJpegName } from "@/lib/image-resize";
@@ -36,7 +37,7 @@ function withTimeout(signal?: AbortSignal): AbortSignal {
   return signal && typeof AbortSignal.any === "function" ? AbortSignal.any([signal, timeout]) : timeout;
 }
 
-export async function readDocument(file: File, signal?: AbortSignal, purpose?: "tax-invoice" | "settlement"): Promise<OcrResult | null> {
+export async function readDocument(file: File, signal?: AbortSignal, purpose?: OcrPurpose): Promise<OcrResult | null> {
   if (!canReadDocument(file)) return null;
   try {
     const body = new FormData();

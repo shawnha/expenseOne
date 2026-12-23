@@ -52,6 +52,14 @@ export const SETTLEMENT_OCR_PROMPT = `이 문서는 한국 회사가 입점 브�
 - account_tail: "끝자리 329"처럼 일부만 보이는 경우 그 숫자. 전체가 보이면 null.
 - doc_type: 문서 종류(정산서면 기타). text_top: 글자 윗부분 방향 up/right/down/left. confidence: high/medium/low. note: 지급 금액이 정산 금액과 다른 이유 등 특이사항 한 줄.`;
 
+export const UTILITY_BILL_OCR_PROMPT = `한국 전기요금 고지서입니다. 고지서에 명시된 정보만 추출하고 추측하지 마세요.
+- kind: 한 납부 건이면 single. 다른 고객번호·계량기·층·청구월 또는 별개로 납부할 고지서가 한 파일에 섞였으면 multiple. 판단할 수 없거나 전기요금 고지서가 아니면 unclear. 같은 고지서의 고객용·수납용 부분이나 은행 선택지만 여러 개면 한 건입니다. single이 아니면 납부 정보는 채우지 마세요.
+- total_amount: 이 고지서에 명시된 납기 내 납부 총액 또는 청구 합계(원). 사용량, 공급가액, 납기 후 금액, 항목별 금액, 이전 달 금액을 사용하거나 더해서 만들지 마세요. 명확한 납부 총액이 없으면 null.
+- due_date: 그 총액의 납부기한을 YYYY-MM-DD. 발행일이나 검침일을 쓰지 말고, 연도까지 명확할 때만 채우세요.
+- billing_month: 고지 대상 월 YYYY-MM. location: 청구 대상 층이나 호실이 명시되면 그것만. 계량기 번호를 층으로 바꾸지 마세요.
+- accounts: 이 고지서에 인쇄된 전체 가상계좌·입금계좌와 해당 은행을 한 쌍씩 적으세요. 여러 은행이 있으면 각각 적으세요. 고객번호, 납부자번호, 전자납부번호, OCR·지로 번호, 마스킹되거나 일부만 보이는 번호는 계좌가 아닙니다. 은행-번호 쌍이 불명확하면 생략하세요. account_holder는 그 계좌의 예금주가 실제로 명시된 경우에만 사용하세요. 납부자·고객 이름과 발행처 이름을 예금주로 추정하지 마세요.
+- text_top: 글자 윗부분 방향 up/right/down/left. confidence: high/medium/low. note: 불명확한 사유 한 줄.`;
+
 export const ocrModelSchema = z.object({
   doc_type: z.enum(OCR_DOC_TYPES).catch("기타"),
   merchant_name: z.string().nullable(),
@@ -92,6 +100,49 @@ export const settlementModelSchema = ocrModelSchema.omit({ merchant_name: true, 
   settlement_month: z.string().nullable(),
   account_tail: z.string().nullable(),
 });
+
+export const utilityBillModelSchema = ocrModelSchema.pick({
+  total_amount: true, text_top: true, confidence: true, note: true,
+}).extend({
+  kind: z.enum(["single", "multiple", "unclear"]),
+  location: z.string().nullable(),
+  billing_month: z.string().nullable(),
+  due_date: z.string().nullable(),
+  accounts: z.array(z.object({
+    bank_name: z.string(),
+    account_number: z.string(),
+    account_holder: z.string().nullable(),
+  })),
+});
+
+export function toUtilityBillOcrFields(output: z.infer<typeof utilityBillModelSchema>): OcrFields {
+  const single = output.kind === "single";
+  return {
+    docType: "청구서/인보이스",
+    totalAmount: single && output.total_amount !== null && Number.isSafeInteger(output.total_amount) && output.total_amount > 0 ? output.total_amount : null,
+    currency: "KRW",
+    merchantName: null,
+    amountIncludesVat: "unknown",
+    supplyAmount: null,
+    vatAmount: null,
+    date: null,
+    bankName: null,
+    accountHolder: null,
+    accountNumber: null,
+    cardLast4: null,
+    confidence: output.confidence,
+    note: output.note,
+    utilityBill: {
+      kind: output.kind,
+      location: single ? output.location : null,
+      billingMonth: single && /^20\d{2}-(0[1-9]|1[0-2])$/.test(output.billing_month ?? "") ? output.billing_month : null,
+      dueDate: single && z.iso.date().safeParse(output.due_date).success ? output.due_date : null,
+      accounts: single ? output.accounts.map(({ bank_name, account_number, account_holder }) => ({
+        bankName: bank_name, accountNumber: account_number, accountHolder: account_holder,
+      })) : [],
+    },
+  };
+}
 
 /** 사업자등록번호를 숫자 10자리로. 자리 수가 안 맞으면 null(틀린 번호를 채우지 않는다). */
 export function normalizeBizNo(raw: string | null): string | null {

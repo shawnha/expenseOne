@@ -18,6 +18,8 @@ export const OCR_DOC_TYPES = [
 export type OcrDocType = (typeof OCR_DOC_TYPES)[number];
 
 /** 이미지를 시계 방향으로 몇 도 돌려야 글자가 바로 서는지 */
+export type OcrPurpose = "tax-invoice" | "settlement" | "utility-bill";
+
 export type OcrRotation = 0 | 90 | 180 | 270;
 
 export interface OcrFields {
@@ -60,6 +62,14 @@ export interface OcrFields {
     settlementMonth: string | null;
     /** 계좌번호가 끝자리만 보이면 그 숫자 */
     accountTail: string | null;
+  };
+  /** 전기요금 고지서의 납부 정보. 계좌는 고지서에 실제로 적힌 은행·번호 조합만. */
+  utilityBill?: {
+    kind: "single" | "multiple" | "unclear";
+    location: string | null;
+    billingMonth: string | null;
+    dueDate: string | null;
+    accounts: { bankName: string; accountNumber: string; accountHolder: string | null }[];
   };
   /** 발행 요청용 OCR에서만 추출한 공급받는 자와 계산서 내용. */
   taxInvoice?: {
