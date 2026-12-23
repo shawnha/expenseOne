@@ -103,7 +103,7 @@ export async function POST(request: NextRequest, context: RouteContext) {
         submitterName: user.name,
         title: updated.title,
         amount: updated.amount,
-        prePaidPercentage: updated.prePaidPercentage,
+        prePaidPercentage: updated.prePaidPercentage ?? expense.prePaidPercentage,
         prePaidFixedAmount,
         expenseUrl: `${appUrl}/expenses/${updated.id}`,
         companyId: updated.companyId ?? undefined,
