@@ -1,6 +1,7 @@
 import { getPersonalCardForExpense } from "@/services/personal-card.service";
 import { db } from "@/lib/db";
-import { visibleExpenseCompanies } from "@/lib/db/expense-company-access";
+import { visibleExpenseCompanies, hasExpenseDelegationAccess, canActForExpenseCompany } from "@/lib/db/expense-company-access";
+import { expenseDelegationActions } from "@/lib/db/expense-delegation-actions";
 import { expenseDateRange, remainingPaymentDateLabels } from "@/lib/db/remaining-payment-dates";
 import {
   expenses,
@@ -1197,6 +1198,7 @@ export async function getExpenseById(
         slug: companies.slug,
       },
       prePaidFixedAmount: expensePrePaidAmounts.amount,
+      canDelegate: canActForExpenseCompany(userId, sql`${expenses.companyId}`),
     })
     .from(expenses)
     .leftJoin(users, eq(expenses.submittedById, users.id))
@@ -1208,9 +1210,9 @@ export async function getExpenseById(
     throw new AppError("NOT_FOUND", "비용을 찾을 수 없습니다.");
   }
 
-  // MEMBER can only view their own expenses
-  if (userRole === "MEMBER" && result.expense.submittedById !== userId) {
-    throw new AppError("FORBIDDEN", "본인의 비용만 조회할 수 있습니다.");
+  const canDelegate = result.canDelegate === true;
+  if (userRole === "MEMBER" && result.expense.submittedById !== userId && !canDelegate) {
+    throw new AppError("FORBIDDEN", "본인 또는 담당 법인의 비용만 조회할 수 있습니다.");
   }
 
   // Fetch attachments (파일 이름 순 정렬 — 같은 이름끼리 묶이도록, 한글/숫자 자연정렬)
@@ -1239,7 +1241,9 @@ export async function getExpenseById(
     const [orig] = await db
       .select({ id: expenses.id, title: expenses.title, amount: expenses.amount })
       .from(expenses)
-      .where(eq(expenses.id, result.expense.originalExpenseId));
+      .where(and(eq(expenses.id, result.expense.originalExpenseId),
+        userRole === "MEMBER" && result.expense.submittedById !== userId
+          ? eq(expenses.companyId, result.expense.companyId) : undefined));
     originalExpense = orig ?? null;
   } else if (result.expense.type !== "REFUND") {
     refunds = await db
@@ -1256,6 +1260,8 @@ export async function getExpenseById(
         and(
           eq(expenses.originalExpenseId, expenseId),
           eq(expenses.type, "REFUND"),
+          userRole === "MEMBER" && result.expense.submittedById !== userId
+            ? eq(expenses.companyId, result.expense.companyId) : undefined,
         ),
       )
       .orderBy(desc(expenses.transactionDate));
@@ -1263,6 +1269,12 @@ export async function getExpenseById(
 
   return {
     ...result.expense,
+    canDelegate,
+    delegationActions: result.expense.type === "DEPOSIT_REQUEST"
+      ? await db.select().from(expenseDelegationActions)
+        .where(and(eq(expenseDelegationActions.expenseId, expenseId), eq(expenseDelegationActions.companyId, result.expense.companyId)))
+        .orderBy(asc(expenseDelegationActions.createdAt))
+      : [],
     prePaidFixedAmount: result.prePaidFixedAmount ?? null,
     submitter: result.submitter,
     company: result.company,
@@ -1293,8 +1305,18 @@ export async function updateExpense(
     throw new AppError("NOT_FOUND", "비용을 찾을 수 없습니다.");
   }
 
-  // 2. Only the submitter can update (admins can edit any expense)
-  if (!isAdmin && expense.submittedById !== userId) {
+  const canManage = expense.type === "DEPOSIT_REQUEST" &&
+    (expense.status === "SUBMITTED" || expense.status === "REJECTED") &&
+    (isAdmin || await hasExpenseDelegationAccess(userId, expense.companyId));
+  const delegatedEdit = canManage && expense.submittedById !== userId && !isAdmin;
+  const resubmit = input.resubmit === true;
+  if (resubmit && (!canManage || expense.status !== "REJECTED" || input.status !== undefined)) {
+    throw new AppError("FORBIDDEN", "담당 법인의 반려된 입금요청만 다시 제출할 수 있습니다.");
+  }
+  const delegatedWorkflow = delegatedEdit || resubmit ||
+    (canManage && expense.status === "REJECTED" && (!isAdmin || input.status === undefined));
+
+  if (!isAdmin && expense.submittedById !== userId && !delegatedEdit) {
     throw new AppError("FORBIDDEN", "본인이 제출한 비용만 수정할 수 있습니다.");
   }
 
@@ -1304,11 +1326,26 @@ export async function updateExpense(
   }
 
   // 3. Check update eligibility — admins can edit any status
-  if (!isAdmin && expense.status !== "SUBMITTED" && expense.status !== "APPROVED") {
+  if (!isAdmin && expense.status !== "SUBMITTED" && expense.status !== "APPROVED" && !canManage) {
     throw new AppError(
       "FORBIDDEN",
       "제출 또는 승인 상태의 비용만 수정할 수 있습니다.",
     );
+  }
+
+  if (delegatedWorkflow) {
+    if (input.companyId !== undefined && input.companyId !== expense.companyId) {
+      throw new AppError("FORBIDDEN", "대행 처리 시 비용의 법인을 변경할 수 없습니다.");
+    }
+    if (input.status !== undefined) {
+      throw new AppError("FORBIDDEN", "대행 처리로 승인 또는 취소할 수 없습니다.");
+    }
+    if (input.purchaseLines !== undefined || input.isPurchase !== undefined) {
+      throw new AppError("FORBIDDEN", "대행 처리에서 사입 내역 변경은 지원하지 않습니다.");
+    }
+    if (resubmit && (expense.remainingPaymentRequested || expense.remainingPaymentApproved)) {
+      throw new AppError("VALIDATION_ERROR", "후지급 이력이 있는 건은 관리자에게 확인해 주세요.");
+    }
   }
 
   // 사입 줄은 사입 건에만 붙는다. 사입이 아닌 비용에 줄이 들어가면 발행 추적에
@@ -1371,7 +1408,18 @@ export async function updateExpense(
   ];
 
   // Non-admin: enforce ownership and status constraints
-  if (!isAdmin) {
+  if (delegatedWorkflow) {
+    updateConditions.push(
+      eq(expenses.companyId, expense.companyId),
+      eq(expenses.type, "DEPOSIT_REQUEST"),
+      eq(expenses.status, expense.status),
+      canActForExpenseCompany(userId, sql`${expenses.companyId}`),
+    );
+    if (resubmit) {
+      updateConditions.push(eq(expenses.remainingPaymentRequested, false), eq(expenses.remainingPaymentApproved, false));
+      updateConditions.push(exists(db.select({ id: attachments.id }).from(attachments).where(eq(attachments.expenseId, expenses.id))));
+    }
+  } else if (!isAdmin) {
     updateConditions.push(eq(expenses.submittedById, userId));
     updateConditions.push(
       or(
@@ -1388,7 +1436,8 @@ export async function updateExpense(
   }
 
   // Build the update set
-  const { status: inputStatus, ...restInput } = editInput;
+  const { status: inputStatus, resubmit: resubmitInput, ...restInput } = editInput;
+  void resubmitInput;
 
   const updateSet: Record<string, unknown> = {
     ...restInput,
@@ -1407,7 +1456,12 @@ export async function updateExpense(
   // re-approval there just creates churn for the admin. updatedAt + Slack
   // re-post still capture the change for audit; if amount/account changed,
   // admin can spot it from the message and revert manually.
-  if (inputStatus && isAdmin) {
+  if (resubmit) {
+    updateSet.status = "SUBMITTED";
+    updateSet.approvedById = null;
+    updateSet.approvedAt = null;
+    updateSet.rejectionReason = null;
+  } else if (inputStatus && isAdmin) {
     updateSet.status = inputStatus;
   }
 
@@ -1419,6 +1473,14 @@ export async function updateExpense(
       .where(and(...updateConditions))
       .returning();
     if (row) await writePrePaidFixed(tx, expenseId, prePaidPlan.write);
+    if (row && delegatedWorkflow) {
+      const [actor] = await tx.select({ name: users.name }).from(users).where(eq(users.id, userId));
+      await tx.insert(expenseDelegationActions).values({
+        expenseId, companyId: row.companyId, actorId: userId, actorName: actor?.name ?? "사용자",
+        action: resubmit ? "RESUBMIT" : "EDIT",
+        previousRejectionReason: resubmit ? expense.rejectionReason : null,
+      });
+    }
     return row;
   });
 
@@ -1467,7 +1529,7 @@ export async function updateExpense(
   const hasPostedSlackMessage =
     (updated.slackMessageTs && updated.slackChannelId) ||
     (updated.mirrorSlackMessageTs && updated.mirrorSlackChannelId);
-  if (touchesSlack && hasPostedSlackMessage) {
+  if ((touchesSlack || resubmit) && hasPostedSlackMessage && !(delegatedWorkflow && updated.status === "REJECTED")) {
     // Look up submitter info
     const [submitter] = await db
       .select({ name: users.name, email: users.email })
@@ -1539,6 +1601,15 @@ export async function updateExpense(
     }
   }
 
+  if (resubmit) {
+    const [actor] = await db.select({ name: users.name, email: users.email }).from(users).where(eq(users.id, userId));
+    if (actor) await Promise.allSettled([
+      notifyNewDepositRequest(updated.id, updated.title, `${actor.name} (재제출)`, {
+        amount: updated.amount, category: updated.category, submitterEmail: actor.email,
+        companyId: updated.companyId, isUrgent: updated.isUrgent,
+      }),
+    ]);
+  }
   return updated;
 }
 

@@ -183,6 +183,8 @@ async function getExpenseDetail(id: string) {
       })),
       currentUserId: user.id,
       userRole: user.role,
+      canDelegate: result.canDelegate,
+      delegationActions: result.delegationActions,
     };
   } catch {
     return null;
@@ -212,7 +214,7 @@ export default async function ExpenseDetailPage({
     notFound();
   }
 
-  const { expense, attachments, currentUserId, userRole, originalExpense, refunds } = result;
+  const { expense, attachments, currentUserId, userRole, originalExpense, refunds, canDelegate, delegationActions } = result;
   const typeInfo = TYPE_LABELS[expense.type];
   const statusInfo = STATUS_LABELS[expense.status];
   const isOwner = currentUserId === expense.submittedById;
@@ -245,7 +247,7 @@ export default async function ExpenseDetailPage({
   // 수정 화면 진입과 **같은 함수**(lib/expense-edit-access.ts) — 작성자 또는 관리자, 제출·승인만, 반품 불가.
   const canEdit = canEditExpense(
     { type: expense.type, status: expense.status, submittedById: expense.submittedById },
-    { id: currentUserId, role: userRole },
+    { id: currentUserId, role: userRole, canDelegate },
   );
 
   // 서버(cancelExpense)와 같은 규칙 — 승인된 입금요청은 취소가 막혀 있으니 버튼도 숨긴다(관리자에게 문의).
@@ -372,19 +374,19 @@ export default async function ExpenseDetailPage({
         <div className="flex items-center gap-2 flex-wrap">
           {/* 관리자가 남의 건을 고칠 때는 주황 버튼 — 내 것이 아니라는 표시. 버튼도 canEdit 을 따른다
               (예전엔 관리자에게 늘 보여 반품·반려 건에서 눌러도 되돌아왔다). */}
-          {canEdit && isAdmin && !isOwner && (
+          {canEdit && isAdmin && !isOwner && expense.status !== "REJECTED" && (
             <AdminQuickEditButton
               expense={{
                 id: expense.id,
               }}
             />
           )}
-          {canEdit && (!isAdmin || isOwner) && (
+          {canEdit && (!isAdmin || isOwner || expense.status === "REJECTED") && (
             <Link
               href={`/expenses/${id}/edit`}
               className="inline-flex items-center gap-1.5 px-4 py-2 rounded-full glass text-sm font-medium text-[var(--apple-label)] hover:bg-[rgba(0,0,0,0.05)] dark:hover:bg-[rgba(255,255,255,0.08)] transition-colors apple-press"
             >
-              수정
+              {expense.status === "REJECTED" ? "수정·재제출" : !isOwner && !isAdmin ? "대행 수정" : "수정"}
             </Link>
           )}
           {canRefund && (
@@ -469,14 +471,14 @@ export default async function ExpenseDetailPage({
                 className="h-10 w-full px-6 sm:w-auto"
               />
             </div>
-          ) : isOwner && !expense.remainingPaymentRequested ? (
+          ) : (isOwner || canDelegate) && !expense.remainingPaymentRequested ? (
             <div className="mb-5 flex flex-col gap-3 rounded-2xl border border-[rgba(0,122,255,0.3)] bg-[rgba(0,122,255,0.08)] p-4">
               <p className="text-sm font-medium text-[var(--apple-label)]">
                 선지급 {formatAmount(prePaidAmount)}원 지급됨 · 잔금 {formatAmount(remainingAmount)}원은 후지급 요청을 해야 받을 수 있어요
               </p>
-              <RequestRemainingButton expenseId={expense.id} className="h-11 w-full text-base" />
+              <RequestRemainingButton expenseId={expense.id} delegated={!isOwner} className="h-11 w-full text-base" />
             </div>
-          ) : isOwner && expense.remainingPaymentRequested ? (
+          ) : (isOwner || canDelegate) && expense.remainingPaymentRequested ? (
             <div className="mb-5 flex items-center gap-2.5 rounded-2xl bg-[rgba(0,0,0,0.04)] p-4 dark:bg-[rgba(255,255,255,0.06)]">
               <Clock className="size-4 shrink-0 text-[var(--apple-orange)]" aria-hidden="true" />
               <p className="text-sm text-[var(--apple-secondary-label)]">후지급 요청함 — 관리자 승인 대기 중</p>
@@ -663,6 +665,16 @@ export default async function ExpenseDetailPage({
       {/* Status timeline */}
       <div className="glass p-6 animate-card-enter stagger-2">
         <h2 className="text-subheadline font-semibold text-[var(--apple-label)] mb-4">상태</h2>
+        {delegationActions.length > 0 && (
+          <div className="mb-4 space-y-2 text-sm">
+            {delegationActions.map((action) => (
+              <div key={action.id} className="break-words text-[var(--apple-secondary-label)]">
+                {action.actorName} · {action.action === "REQUEST_REMAINING" ? "후지급 요청 대행" : action.action === "RESUBMIT" ? "재제출" : "수정 대행"} · {formatDateTimeKR(action.createdAt.toISOString())}
+                {action.previousRejectionReason && <p className="mt-1">이전 반려 사유 {action.previousRejectionReason}</p>}
+              </div>
+            ))}
+          </div>
+        )}
         <div className="flex flex-col gap-0">
           <TimelineItem
             label="제출"

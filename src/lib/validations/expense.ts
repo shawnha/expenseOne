@@ -225,6 +225,7 @@ export const updateExpenseSchema = z.object({
     .optional()
     .nullable(),
   status: z.enum(["SUBMITTED", "APPROVED", "REJECTED", "CANCELLED"]).optional(),
+  resubmit: z.literal(true).optional(),
   companyId: z.string().uuid().optional(),
   hasFreelancerWithholding: z.boolean().optional(),
   // 사입. 생성용 purchaseFields를 그대로 펼치면 isPurchase에 default(false)가 붙어서,

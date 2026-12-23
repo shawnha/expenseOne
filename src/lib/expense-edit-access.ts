@@ -17,6 +17,7 @@
 export interface EditViewer {
   id: string;
   role: "MEMBER" | "ADMIN" | string;
+  canDelegate?: boolean;
 }
 
 export interface EditableExpense {
@@ -33,10 +34,21 @@ function isOwnerOrAdmin(expense: EditableExpense, viewer: EditViewer): boolean {
   return viewer.role === "ADMIN" || expense.submittedById === viewer.id;
 }
 
+export function canManageDelegatedDeposit(expense: EditableExpense, viewer: EditViewer): boolean {
+  return viewer.canDelegate === true
+    && expense.type === "DEPOSIT_REQUEST"
+    && (expense.status === "SUBMITTED" || expense.status === "REJECTED");
+}
+
+export function canRequestRemainingFor(expense: { submittedById: string }, viewer: EditViewer): boolean {
+  return expense.submittedById === viewer.id || viewer.role === "ADMIN" || viewer.canDelegate === true;
+}
+
 /** 수정 화면에 들어갈 수 있나(상세의 「수정」 버튼도 같은 답). */
 export function canEditExpense(expense: EditableExpense, viewer: EditViewer | null | undefined): boolean {
   if (!viewer) return false;
   if (expense.type === "REFUND") return false;
+  if (canManageDelegatedDeposit(expense, viewer)) return true;
   if (!isOpenStatus(expense.status)) return false;
   return isOwnerOrAdmin(expense, viewer);
 }
@@ -46,6 +58,7 @@ export function canEditExpense(expense: EditableExpense, viewer: EditViewer | nu
  * 승인 건은 열어 둔다 — 영수증을 나중에 붙이는 일이 흔하고, 법카는 등록하자마자 승인 상태다.
  */
 export function canUploadAttachment(expense: EditableExpense, viewer: EditViewer): boolean {
+  if (canManageDelegatedDeposit(expense, viewer)) return true;
   if (expense.status === "REJECTED" || expense.status === "CANCELLED") return false;
   return isOwnerOrAdmin(expense, viewer);
 }

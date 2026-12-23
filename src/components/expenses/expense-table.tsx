@@ -382,21 +382,20 @@ export function ExpenseTable({ expenses, showSubmitter = false, isAdmin = false,
               const statusInfo = STATUS_LABELS[expense.status];
               const canAdminDelete = ["SUBMITTED", "CANCELLED", "APPROVED"].includes(expense.status);
               const bundle = expense.bundle ?? null;
-              const clickable = !!bundle || !readOnly;
               const rowHref = bundle ? bundleHref(bundle.id) : `/expenses/${expense.id}`;
               return (
                 <TableRow
                   key={expense.id}
-                  className={cn(clickable && "cursor-pointer hover:bg-[rgba(0,0,0,0.03)] dark:hover:bg-[rgba(255,255,255,0.05)] transition-colors")}
-                  onClick={clickable ? () => router.push(rowHref) : undefined}
-                  tabIndex={clickable ? 0 : undefined}
-                  aria-label={clickable ? (bundle ? `${bundle.title} 묶음 ${bundle.count}건 펼쳐 보기` : `${expense.title} 상세 보기`) : undefined}
-                  onKeyDown={clickable ? (e) => {
+                  className="cursor-pointer hover:bg-[rgba(0,0,0,0.03)] dark:hover:bg-[rgba(255,255,255,0.05)] transition-colors"
+                  onClick={() => router.push(rowHref)}
+                  tabIndex={0}
+                  aria-label={bundle ? `${bundle.title} 묶음 ${bundle.count}건 펼쳐 보기` : `${expense.title} 상세 보기`}
+                  onKeyDown={(e) => {
                     if (e.key === "Enter" || e.key === " ") {
                       e.preventDefault();
                       router.push(rowHref);
                     }
-                  } : undefined}
+                  }}
                 >
                   {isAdmin && approvable.length > 0 && (
                     <TableCell className="w-[40px] pl-2" onClick={(e) => e.stopPropagation()}>
@@ -684,13 +683,13 @@ function MobileExpenseCard({
     <SwipeableRow
       id={expense.id}
       actions={actions}
-      onTap={bundle ? () => router.push(bundleHref(bundle.id)) : readOnly ? undefined : () => router.push(`/expenses/${expense.id}`)}
+      onTap={bundle ? () => router.push(bundleHref(bundle.id)) : () => router.push(`/expenses/${expense.id}`)}
       className="rounded-xl"
       enabled={actions.length > 0}
     >
       <div
-        className={cn("group relative flex flex-col gap-2 p-4 text-left rounded-xl bg-[var(--apple-system-background)] border border-[var(--glass-border)] shadow-sm", (!readOnly || bundle) && "cursor-pointer focus-visible:ring-2 focus-visible:ring-[var(--apple-blue)] focus-visible:ring-offset-1 outline-none")}
-        aria-label={bundle ? `${bundle.title} 묶음 ${bundle.count}건 펼쳐 보기` : readOnly ? undefined : `${expense.title} 상세 보기`}
+        className="group relative flex flex-col gap-2 p-4 text-left rounded-xl bg-[var(--apple-system-background)] border border-[var(--glass-border)] shadow-sm cursor-pointer focus-visible:ring-2 focus-visible:ring-[var(--apple-blue)] focus-visible:ring-offset-1 outline-none"
+        aria-label={bundle ? `${bundle.title} 묶음 ${bundle.count}건 펼쳐 보기` : `${expense.title} 상세 보기`}
       >
         <div className={cn("flex items-center justify-between gap-2", readOnly && "flex-wrap")}>
           <span className={cn("flex min-w-0 items-center gap-1.5", readOnly && "flex-wrap")}>

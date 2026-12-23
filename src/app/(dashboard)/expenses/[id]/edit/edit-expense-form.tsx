@@ -93,6 +93,7 @@ interface EditExpenseFormProps {
   myCategories?: string[];
   /** 보는 사람이 ADMIN인가. 서버 잠금은 ADMIN에게 걸리지 않으므로 화면도 맞춘다. */
   viewerIsAdmin?: boolean;
+  delegated?: boolean;
   /** 보는 사람(=제출자) 프로필의 카드 끝 4자리. 없으면 법카 변경 다이얼로그가 미리 경고한다. */
   viewerCardLastFour?: string | null;
 }
@@ -107,6 +108,7 @@ export function EditExpenseForm({
   initialCompanies,
   myCategories = [],
   viewerIsAdmin = false,
+  delegated = false,
   viewerCardLastFour = null,
 }: EditExpenseFormProps) {
   if (expense.type === "CORPORATE_CARD") {
@@ -127,6 +129,7 @@ export function EditExpenseForm({
       initialCompanies={initialCompanies}
       myCategories={myCategories}
       viewerIsAdmin={viewerIsAdmin}
+      delegated={delegated}
       viewerCardLastFour={viewerCardLastFour}
     />
   );
@@ -141,7 +144,7 @@ function ExistingAttachmentItem({
   onRemove,
 }: {
   attachment: ExistingAttachment;
-  onRemove: () => void;
+  onRemove?: () => void;
 }) {
   const isImage = attachment.mimeType.startsWith("image/");
 
@@ -187,7 +190,7 @@ function ExistingAttachmentItem({
             <Download className="size-4" />
           </Button>
         </a>
-        <Button
+        {onRemove && <Button
           type="button"
           variant="ghost"
           size="icon-xs"
@@ -196,7 +199,7 @@ function ExistingAttachmentItem({
           className="shrink-0 text-[var(--apple-secondary-label)] hover:text-[var(--apple-red)]"
         >
           <X className="size-4" />
-        </Button>
+        </Button>}
       </div>
     </div>
   );
@@ -555,6 +558,7 @@ function DepositRequestEditForm({
   initialCompanies,
   myCategories = [],
   viewerIsAdmin = false,
+  delegated = false,
   viewerCardLastFour = null,
 }: EditExpenseFormProps) {
   const router = useRouter();
@@ -563,6 +567,8 @@ function DepositRequestEditForm({
   // 다시 올려, 이미 끝난 건이 채널에 할 일처럼 뜬다. 금액·계좌를 실제로 바꾸면 서버가
   // 관리자에게 알림을 보낸다(비관리자일 때).
   const approvedEdit = expense.status === "APPROVED";
+  const resubmit = expense.status === "REJECTED";
+  const preserveAttachments = delegated || resubmit;
   const [newFiles, setNewFiles] = useState<FileWithPreview[]>([]);
   const [keptAttachments, setKeptAttachments] =
     useState<ExistingAttachment[]>(existingAttachments);
@@ -877,8 +883,18 @@ function DepositRequestEditForm({
       }
       const attachmentWarning = combineAttachmentWarnings(uploadWarning, deleteWarning);
       // 실패는 성공 토스트에 묻히지 않게 따로 알린다. 이어서 상세 화면으로 이동한다.
-      if (attachmentWarning) toast.error(`수정은 저장됐지만 ${attachmentWarning}`, { duration: 8000 });
-      else toast.success("입금요청이 수정되었습니다.");
+      if (attachmentWarning) {
+        toast.error(`수정은 저장됐지만 ${attachmentWarning}`, { duration: 8000 });
+      } else if (resubmit) {
+        const response = await fetch(`/api/expenses/${expense.id}`, {
+          method: "PATCH", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ resubmit: true }),
+        });
+        if (!response.ok) {
+          const error = await response.json().catch(() => null);
+          toast.error(error?.error?.message || "수정은 저장됐지만 재제출에 실패했습니다.");
+        } else toast.success("입금요청을 다시 제출했습니다.");
+      } else toast.success("입금요청이 수정되었습니다.");
       router.push(`/expenses/${expense.id}`);
       router.refresh();
     } catch (error) {
@@ -952,7 +968,7 @@ function DepositRequestEditForm({
           <ArrowLeft className="size-4" />
         </Link>
         <div>
-          <h1 className="text-title3 text-[var(--apple-label)]">입금요청 수정</h1>
+          <h1 className="text-title3 text-[var(--apple-label)]">{resubmit ? "입금요청 수정·재제출" : delegated ? "입금요청 대행 수정" : "입금요청 수정"}</h1>
           <p className="text-sm text-[var(--apple-secondary-label)] mt-0.5">
             {approvedEdit
               ? "이미 승인된 요청입니다. 금액·계좌를 바꾸면 관리자에게 알림이 갑니다."
@@ -968,12 +984,12 @@ function DepositRequestEditForm({
           <h2 className="text-subheadline font-semibold text-[var(--apple-label)] mb-1">기본 정보</h2>
           <p className="text-[13px] text-[var(--apple-secondary-label)] mb-5"><span className="text-[var(--apple-red)]">*</span> 필수 항목</p>
           <div className="space-y-5">
-            <CompanySelector
+            {delegated || resubmit ? <p className="text-sm">법인 · {initialCompanies.find(c => c.id === expense.companyId)?.name ?? "담당 법인"}</p> : <CompanySelector
               value={companyId}
               onChange={handleCompanyChange}
               userCompanyId={userCompanyId}
               initialCompanies={initialCompanies}
-            />
+            />}
             <div className="space-y-1.5">
               <Label htmlFor="title">제목 <span className="text-[var(--apple-red)]">*</span></Label>
               <Input id="title" placeholder="예: 외주 개발비 지급 요청" aria-invalid={!!errors.title} {...register("title")} />
@@ -1167,9 +1183,9 @@ function DepositRequestEditForm({
         {existingAttachments.length > 0 && (
           <div className="glass p-6 mt-4">
             <h2 className="text-subheadline font-semibold text-[var(--apple-label)] mb-1">기존 첨부파일 ({keptAttachments.length})</h2>
-            <p className="text-[13px] text-[var(--apple-secondary-label)] mb-4">삭제 버튼을 눌러 기존 파일을 제거할 수 있습니다.</p>
+            <p className="text-[13px] text-[var(--apple-secondary-label)] mb-4">{preserveAttachments ? "기존 증빙은 보존됩니다. 수정 증빙을 새로 첨부하세요." : "삭제 버튼을 눌러 기존 파일을 제거할 수 있습니다."}</p>
             {keptAttachments.length > 0 ? (
-              <div className="space-y-2">{keptAttachments.map((attachment) => (<ExistingAttachmentItem key={attachment.id} attachment={attachment} onRemove={() => removeExistingAttachment(attachment.id)} />))}</div>
+              <div className="space-y-2">{keptAttachments.map((attachment) => (<ExistingAttachmentItem key={attachment.id} attachment={attachment} onRemove={preserveAttachments ? undefined : () => removeExistingAttachment(attachment.id)} />))}</div>
             ) : (
               <p className="text-sm text-[var(--apple-secondary-label)]">기존 첨부파일이 모두 삭제되었습니다.</p>
             )}
@@ -1184,14 +1200,14 @@ function DepositRequestEditForm({
 
         <div className="mt-5 flex flex-col-reverse gap-3 sm:flex-row sm:justify-end">
           {/* 법카로 결제한 건이면 승인 없이 바로 법카 사용으로 — 제출 상태에서만(서버가 최종 판단) */}
-          {canShowConvertButton(expense) && (
+          {!delegated && !resubmit && canShowConvertButton(expense) && (
             <ConvertToCardDialog expenseId={expense.id} transactionDate={expense.transactionDate} viewerCardLastFour={viewerCardLastFour} disabled={isSubmitting} />
           )}
           <Link href={`/expenses/${expense.id}`} className="w-full sm:w-auto">
             <Button type="button" variant="outline" className="w-full rounded-full h-11 glass border-[var(--apple-separator)]">취소</Button>
           </Link>
           <Button type="submit" disabled={isSubmitting || isUploadBusy} className="w-full sm:w-auto rounded-full h-11 bg-[var(--apple-blue)] hover:bg-[color-mix(in_srgb,var(--apple-blue)_85%,black)]">
-            {isSubmitting ? (<><Loader2 className="size-4 animate-spin" />수정 중...</>) : "수정하기"}
+            {isSubmitting ? (<><Loader2 className="size-4 animate-spin" />수정 중...</>) : resubmit ? "수정 후 재제출" : "수정하기"}
           </Button>
         </div>
       </form>

@@ -1,10 +1,11 @@
 import { redirect } from "next/navigation";
-import { getAuthUser, getCachedClient, getCachedCurrentUser } from "@/lib/supabase/cached";
+import { getCachedCurrentUser } from "@/lib/supabase/cached";
 import { getActiveCompanies } from "@/services/company.service";
 import { getMyCustomCategories } from "@/services/category.service";
 import { db } from "@/lib/db";
 import { users } from "@/lib/db/schema";
 import { eq } from "drizzle-orm";
+import { getExpenseById } from "@/services/expense.service";
 import { canEditExpense } from "@/lib/expense-edit-access";
 import type {
   ExpenseType,
@@ -74,91 +75,24 @@ async function getExpenseForEdit(id: string): Promise<{
   attachments: ExistingAttachment[];
   /** 작성자. 관리자가 남의 건을 고칠 때 카드·카테고리는 작성자 것을 쓴다. */
   submittedById: string;
+  delegated: boolean;
 } | null> {
-  const supabase = await getCachedClient();
-  const [authUser, viewer] = await Promise.all([getAuthUser(), getCachedCurrentUser()]);
+  const viewer = await getCachedCurrentUser();
+  if (!viewer) redirect("/login");
 
-  if (!authUser || !viewer) {
-    redirect("/login");
-  }
-
-  const { data: expense, error } = await supabase
-    .from("expenses")
-    .select("*")
-    .eq("id", id)
-    .single();
-
-  if (error || !expense) {
-    return null;
-  }
-
-  const expenseType = expense.type as ExpenseType;
-  const expenseStatus = expense.status as ExpenseStatus;
-
-  // 누가·어느 상태에서 고칠 수 있나 — 상세 화면의 「수정」 버튼과 **같은 함수**를 본다
-  // (lib/expense-edit-access.ts). 작성자 또는 관리자(2026-10-04), 제출·승인만, 반품 불가.
-  // 예전엔 여기만 "작성자만"이라, 관리자에게 보이는 수정 버튼을 누르면 상세로 되돌아왔다.
-  if (
-    !canEditExpense(
-      { type: expenseType, status: expenseStatus, submittedById: expense.submitted_by_id },
-      { id: authUser.id, role: viewer.role },
-    )
-  ) {
-    return null;
-  }
-
-  // Fetch attachments
-  const { data: attachmentRows } = await supabase
-    .from("attachments")
-    .select("id, document_type, file_name, file_url, file_size, mime_type")
-    .eq("expense_id", id);
+  const expense = await getExpenseById(id, viewer.id, viewer.role).catch(() => null);
+  if (!expense || !canEditExpense(expense, { ...viewer, canDelegate: expense.canDelegate })) return null;
 
   return {
-    submittedById: expense.submitted_by_id,
+    submittedById: expense.submittedById,
+    delegated: viewer.role !== "ADMIN" && (expense.submittedById !== viewer.id || expense.status === "REJECTED"),
     expense: {
-      id: expense.id,
-      type: expenseType,
-      status: expenseStatus,
-      title: expense.title,
-      description: expense.description,
-      amount: expense.amount,
-      currency: expense.currency ?? "KRW",
-      amountOriginal: expense.amount_original ?? null,
-      category: expense.category,
-      merchantName: expense.merchant_name,
-      transactionDate: expense.transaction_date,
-      cardLastFour: expense.card_last_four,
-      bankName: expense.bank_name,
-      accountHolder: expense.account_holder,
-      accountNumber: expense.account_number,
-      isUrgent: expense.is_urgent ?? false,
-      isPrePaid: expense.is_pre_paid ?? false,
-      prePaidPercentage: expense.pre_paid_percentage ?? null,
-      dueDate: expense.due_date ?? null,
-      createdAt: expense.created_at,
-      companyId: expense.company_id ?? null,
-      hasFreelancerWithholding: expense.has_freelancer_withholding ?? false,
-      isPurchase: expense.is_purchase ?? false,
-      remainingPaymentRequested: expense.remaining_payment_requested ?? false,
-      remainingPaymentApproved: expense.remaining_payment_approved ?? false,
+      ...expense,
+      type: expense.type as ExpenseType,
+      status: expense.status as ExpenseStatus,
+      createdAt: expense.createdAt.toISOString(),
     },
-    attachments: (attachmentRows ?? []).map(
-      (a: {
-        id: string;
-        document_type: string;
-        file_name: string;
-        file_url: string;
-        file_size: number;
-        mime_type: string;
-      }) => ({
-        id: a.id,
-        documentType: a.document_type as DocumentType,
-        fileName: a.file_name,
-        fileUrl: a.file_url,
-        fileSize: a.file_size,
-        mimeType: a.mime_type,
-      })
-    ),
+    attachments: expense.attachments.map((a) => ({ ...a, documentType: a.documentType as DocumentType })),
   };
 }
 
@@ -189,7 +123,7 @@ export default async function EditExpensePage({ params }: EditExpensePageProps) 
     getCachedCurrentUser(),
     db.select({ cardLastFour: users.cardLastFour }).from(users).where(eq(users.id, ownerId)),
   ]);
-  const initialCompanies: CompanyOption[] = companies.map((c) => ({
+  const initialCompanies: CompanyOption[] = companies.filter((c) => !result.delegated || c.id === result.expense.companyId).map((c) => ({
     id: c.id,
     name: c.name,
     slug: c.slug,
@@ -203,6 +137,7 @@ export default async function EditExpensePage({ params }: EditExpensePageProps) 
       initialCompanies={initialCompanies}
       myCategories={myCategories}
       viewerIsAdmin={viewer?.role === "ADMIN"}
+      delegated={result.delegated}
       viewerCardLastFour={ownerCard[0]?.cardLastFour ?? null}
     />
   );

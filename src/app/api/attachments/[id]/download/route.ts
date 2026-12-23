@@ -4,6 +4,8 @@ import { db } from "@/lib/db";
 import { attachments, expenses } from "@/lib/db/schema";
 import { eq } from "drizzle-orm";
 import { createClient } from "@/lib/supabase/server";
+import { hasExpenseDelegationAccess } from "@/lib/db/expense-company-access";
+import { getStorageClient } from "@/services/attachment.service";
 
 type RouteContext = { params: Promise<{ id: string }> };
 
@@ -58,26 +60,19 @@ export async function GET(request: NextRequest, context: RouteContext) {
     }
 
     // 2. Authorization check
+    let delegated = false;
     if (user.role !== "ADMIN") {
-      // MEMBER: can only download own uploads or attachments on own expenses
-      if (attachment.uploadedById !== user.id) {
-        // Check if the attachment belongs to an expense submitted by this user
-        const [expense] = await db
-          .select({ submittedById: expenses.submittedById })
-          .from(expenses)
-          .where(eq(expenses.id, attachment.expenseId));
-
-        if (!expense || expense.submittedById !== user.id) {
-          return errorResponse(
-            "FORBIDDEN",
-            "본인이 업로드했거나 본인 비용의 첨부파일만 다운로드할 수 있습니다.",
-          );
-        }
+      const [expense] = await db.select({ submittedById: expenses.submittedById, companyId: expenses.companyId })
+        .from(expenses).where(eq(expenses.id, attachment.expenseId));
+      if (!expense) return errorResponse("NOT_FOUND", "비용을 찾을 수 없습니다.");
+      if (expense.submittedById !== user.id) {
+        delegated = await hasExpenseDelegationAccess(user.id, expense.companyId);
+        if (!delegated) return errorResponse("FORBIDDEN", "본인 또는 담당 법인의 비용만 조회할 수 있습니다.");
       }
     }
 
     // 3. Create signed URL (expires in 60 seconds)
-    const supabase = await createClient();
+    const supabase = delegated ? getStorageClient() : await createClient();
     const { data: signedUrlData, error: signedUrlError } = await supabase.storage
       .from(STORAGE_BUCKET)
       .createSignedUrl(
