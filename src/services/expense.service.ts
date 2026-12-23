@@ -1529,7 +1529,7 @@ export async function updateExpense(
   const hasPostedSlackMessage =
     (updated.slackMessageTs && updated.slackChannelId) ||
     (updated.mirrorSlackMessageTs && updated.mirrorSlackChannelId);
-  if (touchesSlack && hasPostedSlackMessage && !resubmit && !(delegatedWorkflow && updated.status === "REJECTED")) {
+  if ((touchesSlack || resubmit) && hasPostedSlackMessage && !(delegatedWorkflow && updated.status === "REJECTED")) {
     // Look up submitter info
     const [submitter] = await db
       .select({ name: users.name, email: users.email })

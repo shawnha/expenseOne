@@ -68,7 +68,7 @@ export async function POST(request: NextRequest, context: RouteContext) {
       return errorResponse("VALIDATION_ERROR", "이미 후지급 요청이 되었습니다.");
     }
 
-    const updated = await recordRemainingPaymentAction(id, "request", user);
+    const updated = await recordRemainingPaymentAction(id, "request", { ...user, expectedCompanyId: expense.companyId });
 
     if (!updated) {
       return errorResponse("VALIDATION_ERROR", "비용 상태가 변경되었습니다. 페이지를 새로고침해주세요.");
@@ -94,29 +94,29 @@ export async function POST(request: NextRequest, context: RouteContext) {
           recipientId: admin.id,
           type: "REMAINING_PAYMENT_REQUEST",
           title: "후지급 요청이 등록되었습니다",
-          message: `${user.name}님이 "${expense.title}" 건의 후지급(${remainingAmount.toLocaleString()}원)을 요청했습니다.`,
-          relatedExpenseId: expense.id,
+          message: `${user.name}님이 "${updated.title}" 건의 후지급(${remainingAmount.toLocaleString()}원)을 요청했습니다.`,
+          relatedExpenseId: updated.id,
         })
       ),
       notifySlackRemainingPaymentRequest({
         submitterEmail: user.email,
         submitterName: user.name,
-        title: expense.title,
-        amount: expense.amount,
-        prePaidPercentage: expense.prePaidPercentage,
+        title: updated.title,
+        amount: updated.amount,
+        prePaidPercentage: updated.prePaidPercentage,
         prePaidFixedAmount,
-        expenseUrl: `${appUrl}/expenses/${expense.id}`,
-        companyId: expense.companyId ?? undefined,
-        currency: expense.currency,
-        amountOriginal: expense.amountOriginal,
-        dueDate: expense.dueDate,
+        expenseUrl: `${appUrl}/expenses/${updated.id}`,
+        companyId: updated.companyId ?? undefined,
+        currency: updated.currency,
+        amountOriginal: updated.amountOriginal,
+        dueDate: updated.dueDate,
       }).catch((err) => {
         console.error("Failed to send remaining-payment Slack notification:", err);
       }),
       sendPushToAdmins(
         "후지급 요청",
-        `${expense.title} - ${remainingAmount.toLocaleString()}원`,
-        `/expenses/${expense.id}`,
+        `${updated.title} - ${remainingAmount.toLocaleString()}원`,
+        `/expenses/${updated.id}`,
       ),
     ]);
 

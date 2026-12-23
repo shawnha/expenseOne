@@ -5,7 +5,7 @@ import { remainingPaymentDates } from "@/lib/db/remaining-payment-dates";
 import { canActForExpenseCompany } from "@/lib/db/expense-company-access";
 import { expenseDelegationActions } from "@/lib/db/expense-delegation-actions";
 
-export function recordRemainingPaymentAction(expenseId: string, action: "request" | "approve", requester?: { id: string; name: string }) {
+export function recordRemainingPaymentAction(expenseId: string, action: "request" | "approve", requester?: { id: string; name: string; expectedCompanyId?: string }) {
   const isRequest = action === "request";
   return db.transaction(async (tx) => {
     const occurredAt = new Date();
@@ -21,6 +21,7 @@ export function recordRemainingPaymentAction(expenseId: string, action: "request
         eq(expenses.remainingPaymentRequested, !isRequest),
         eq(expenses.remainingPaymentApproved, false),
         isRequest ? lt(expenses.prePaidPercentage, 100) : undefined,
+        isRequest && requester?.expectedCompanyId ? eq(expenses.companyId, requester.expectedCompanyId) : undefined,
         isRequest && requester ? or(
           eq(expenses.submittedById, requester.id),
           canActForExpenseCompany(requester.id, sql`${expenses.companyId}`),
