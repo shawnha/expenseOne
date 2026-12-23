@@ -106,9 +106,10 @@ function diffText(diff: number, linkCount: number): string {
 
 interface PlanDetailViewProps {
   detail: PlanDetail;
+  backHref?: string;
 }
 
-export function PlanDetailView({ detail }: PlanDetailViewProps) {
+export function PlanDetailView({ detail, backHref = "/plans" }: PlanDetailViewProps) {
   const { plan, summary, links, comments, changeLog, canEdit, unseen } = detail;
   const router = useRouter();
   const [editOpen, setEditOpen] = useState(false);
@@ -176,11 +177,11 @@ export function PlanDetailView({ detail }: PlanDetailViewProps) {
     <div className="flex flex-col gap-4 sm:gap-5">
       <div className="animate-fade-up">
         <Link
-          href="/plans"
+          href={backHref}
           className="inline-flex min-h-11 items-center gap-1.5 rounded-full px-3 text-footnote text-[var(--apple-blue)] transition-colors hover:bg-[var(--apple-blue)]/10"
         >
           <ArrowLeft className="size-4" aria-hidden="true" />
-          비용계획
+          {backHref === "/plans" ? "비용계획" : "검색 결과로"}
         </Link>
       </div>
 

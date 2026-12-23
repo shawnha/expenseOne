@@ -3,8 +3,11 @@ import { formatExpenseAmount } from "@/lib/utils/expense-utils";
 import type { getUnrequestedRemainingPayments } from "@/services/expense.service";
 
 /** 남은 잔금 — 선금만 나갔고 아직 후지급 요청이 없는 건. 이미 따로 냈을 수 있어 승인 버튼은 두지 않는다. */
-export function RemainingBalanceSection({ items }: { items: Awaited<ReturnType<typeof getUnrequestedRemainingPayments>> }) {
-  if (items.length === 0) return null;
+export function RemainingBalanceSection({ items, companyView = false }: {
+  items: Awaited<ReturnType<typeof getUnrequestedRemainingPayments>>;
+  companyView?: boolean;
+}) {
+  if (items.length === 0 && !companyView) return null;
   return (
     <div className="glass p-3 sm:p-4 lg:p-5 animate-fade-up-1">
       <div className="flex items-center gap-2">
@@ -12,7 +15,9 @@ export function RemainingBalanceSection({ items }: { items: Awaited<ReturnType<t
         <span className="glass-badge glass-badge-orange">{items.length}건</span>
       </div>
       <p className="mt-1 mb-3 text-[12px] text-[var(--apple-secondary-label)] break-keep">
-        선금만 승인했고 아직 후지급 요청이 없어요. 작성자가 후지급을 요청하면 승인할 수 있어요.
+        {companyView
+          ? (items.length === 0 ? "후지급 요청이 필요한 잔금이 없습니다." : "전체 기간의 후지급 요청 전 잔금입니다. 상세에서 후지급 요청을 대행할 수 있어요.")
+          : "선금만 승인했고 아직 후지급 요청이 없어요. 작성자 또는 담당 법인 리더가 후지급을 요청하면 승인할 수 있어요."}
       </p>
       <ul className="flex flex-col divide-y divide-[var(--apple-separator)]">
         {items.map((item) => (

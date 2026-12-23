@@ -2,8 +2,9 @@
 
 import { useCallback, useState, useTransition } from "react";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
-import { ChevronLeft, ChevronRight, Plus } from "lucide-react";
+import { ChevronLeft, ChevronRight, Plus, Search, X } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
 import {
   Select,
@@ -39,9 +40,10 @@ interface PlanToolbarProps {
   board: BoardResult;
   /** 지금 달(KST). 서버가 계산해 넘긴다 — 클라이언트 시계는 시간대가 다를 수 있다. */
   currentMonth: string;
+  search?: string;
 }
 
-export function PlanToolbar({ board, currentMonth }: PlanToolbarProps) {
+export function PlanToolbar({ board, currentMonth, search: activeSearch = "" }: PlanToolbarProps) {
   const router = useRouter();
   const pathname = usePathname();
   const searchParams = useSearchParams();
@@ -59,6 +61,7 @@ export function PlanToolbar({ board, currentMonth }: PlanToolbarProps) {
   const setParams = useCallback(
     (patch: Record<string, string | null>) => {
       const next = new URLSearchParams(searchParams.toString());
+      next.delete("searchPage");
       for (const [key, value] of Object.entries(patch)) {
         if (value === null || value === "") next.delete(key);
         else next.set(key, value);
@@ -120,37 +123,68 @@ export function PlanToolbar({ board, currentMonth }: PlanToolbarProps) {
 
   return (
     <div className={cn("glass p-3 sm:p-4", isPending && "opacity-60 transition-opacity")}>
+      <form
+        role="search"
+        className="flex flex-wrap items-center gap-2"
+        onSubmit={(event) => {
+          event.preventDefault();
+          const value = String(new FormData(event.currentTarget).get("search") ?? "").trim();
+          setParams({ search: value || null });
+        }}
+      >
+        <div className="relative min-w-0 flex-1">
+          <Search className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-[var(--apple-secondary-label)]" aria-hidden="true" />
+          <Input
+            key={activeSearch}
+            type="search"
+            name="search"
+            defaultValue={activeSearch}
+            maxLength={200}
+            placeholder="계획명, 거래처, 프로젝트 검색"
+            aria-label="비용계획 검색어"
+            className="h-11 pl-9"
+          />
+        </div>
+        <Button type="submit" size="sm" className="min-h-11 shrink-0" disabled={isPending}>검색</Button>
+        {activeSearch && (
+          <Button type="button" variant="ghost" size="icon-lg" aria-label="검색 해제" onClick={() => setParams({ search: null })}>
+            <X className="size-4" aria-hidden="true" />
+          </Button>
+        )}
+      </form>
       {/* 달 이동 */}
-      <div className="flex items-center justify-between gap-2">
-        <Button
-          type="button"
-          variant="ghost"
-          size="icon-lg"
-          aria-label="이전 달"
-          onClick={() => setParams({ from: shiftMonth(board.from, -1) })}
-        >
-          <ChevronLeft className="size-5" aria-hidden="true" />
-        </Button>
+      {!activeSearch && (
+        <div className="mt-3 flex items-center justify-between gap-2">
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon-lg"
+            aria-label="이전 달"
+            onClick={() => setParams({ from: shiftMonth(board.from, -1) })}
+          >
+            <ChevronLeft className="size-5" aria-hidden="true" />
+          </Button>
 
-        <p
-          className="text-subheadline font-semibold tabular-nums text-[var(--apple-label)]"
-          aria-live="polite"
-        >
-          {monthLabel(board.from)} – {monthLabel(lastMonth)}
-        </p>
+          <p
+            className="text-subheadline font-semibold tabular-nums text-[var(--apple-label)]"
+            aria-live="polite"
+          >
+            {monthLabel(board.from)} – {monthLabel(lastMonth)}
+          </p>
 
-        <Button
-          type="button"
-          variant="ghost"
-          size="icon-lg"
-          aria-label="다음 달"
-          onClick={() => setParams({ from: shiftMonth(board.from, 1) })}
-        >
-          <ChevronRight className="size-5" aria-hidden="true" />
-        </Button>
-      </div>
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon-lg"
+            aria-label="다음 달"
+            onClick={() => setParams({ from: shiftMonth(board.from, 1) })}
+          >
+            <ChevronRight className="size-5" aria-hidden="true" />
+          </Button>
+        </div>
+      )}
 
-      {board.from !== currentMonth && (
+      {!activeSearch && board.from !== currentMonth && (
         <div className="mt-1 flex justify-center">
           <Button
             type="button"

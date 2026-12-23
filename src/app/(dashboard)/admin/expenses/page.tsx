@@ -85,7 +85,7 @@ async function getAdminExpensesData(searchParams: Record<string, string | string
     splitPending && page === 1
       ? getExpenses({ ...filters, page: 1, limit: PENDING_LIMIT, pending: "only" }, user.id, user.role, false)
       : null,
-    showBalances ? getUnrequestedRemainingPayments(company) : [],
+    showBalances ? getUnrequestedRemainingPayments(user.id, company) : [],
   ]);
 
   const toRow = (item: (typeof result.data)[number]) => ({

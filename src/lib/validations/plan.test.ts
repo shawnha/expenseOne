@@ -146,6 +146,16 @@ describe("boardQuerySchema — 문자열 쿼리에서", () => {
     assert.equal(boardQuerySchema.safeParse({ brandId: "all" }).success, false);
     assert.equal(boardQuerySchema.parse({ status: "ALL" }).status, "ALL");
   });
+  it("검색어 공백과 페이지를 검증한다", () => {
+    const parsed = boardQuerySchema.parse({ search: "  타포린백  ", searchPage: "2" });
+    assert.equal(parsed.search, "타포린백");
+    assert.equal(parsed.searchPage, 2);
+    assert.equal(boardQuerySchema.parse({ search: "   " }).search, "");
+    assert.equal(boardQuerySchema.safeParse({ search: "x".repeat(201) }).success, false);
+    for (const searchPage of ["0", "-1", "1.5", "10001"]) {
+      assert.equal(boardQuerySchema.safeParse({ searchPage }).success, false);
+    }
+  });
   // zod 가 통과시킨 월은 monthRange(diff.ts)가 반드시 계산할 수 있어야 한다. 범위가 어긋나면
   // 검증은 성공하고 계산이 RangeError 로 터져, 페이지의 기본값 폴백이 아니라 오류 화면이 뜬다.
   it("연도는 parseMonth 와 같은 2000~2100 범위만", () => {

@@ -165,6 +165,8 @@ export type PlanPaidInput = z.infer<typeof planPaidSchema>;
  * brandName 은 **이름으로** 거른다(대소문자·양끝 공백 무시) — 법인 '전체' 에서는 같은 이름의 분류가
  * 법인마다 하나씩 있어 id 하나로는 고를 수 없다(QA D2-05). 둘 다 오면 둘 다 건다.
  */
+export const PLAN_BOARD_QUERY_KEYS = ["from", "companyId", "projectId", "brandId", "brandName", "status", "search", "searchPage"] as const;
+
 export const boardQuerySchema = z.object({
   from: monthField.optional(),
   months: z.coerce.number().int().min(1).max(12).optional().default(4),
@@ -172,6 +174,8 @@ export const boardQuerySchema = z.object({
   projectId: uuidField("프로젝트").optional(),
   brandId: z.union([uuidField("분류"), z.literal("none")]).optional(),
   brandName: z.string().trim().min(1, "분류 이름이 비었습니다").max(100, "분류 이름은 100자 이내입니다").optional(),
+  search: z.string().trim().max(200).optional(),
+  searchPage: z.coerce.number().int().min(1).max(10000).optional(),
   /** PLANNED(기본) = 취소·마감 제외, ALL = 전부 */
   status: z.enum(["PLANNED", "ALL"]).optional().default("PLANNED"),
 });
