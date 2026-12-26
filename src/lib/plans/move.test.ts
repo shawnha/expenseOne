@@ -69,3 +69,71 @@ describe("shiftDateByMonths — 이전 달 / 다음 달", () => {
     assert.equal(shiftDateByMonths("2026-9-1", "DAY", 1), null);
   });
 });
+
+import { defaultMoveChoice, moveChoiceOptions, resolveMoveChoice } from "./move";
+
+describe("드래그 날짜 휠", () => {
+  it("항목: 그대로(여러 장) · 초/중순/말 · 1일~말일", () => {
+    const one = moveChoiceOptions("2026-02", false);
+    assert.deepEqual(one.slice(0, 4).map((o) => o.label), ["2월 초", "2월 중순", "2월 말", "2월 1일"]);
+    assert.equal(one.at(-1)!.label, "2월 28일");
+    assert.equal(one.length, 3 + 28);
+    const many = moveChoiceOptions("2026-12", true);
+    assert.equal(many[0].label, "일자 그대로");
+    assert.equal(many.length, 1 + 3 + 31);
+    assert.deepEqual(moveChoiceOptions("2026-13", true), []);
+    assert.equal(new Set(many.map((o) => o.key)).size, many.length);
+  });
+  it("그대로 = 예전 드래그(일 유지·말일 자름, precision 유지)", () => {
+    assert.deepEqual(resolveMoveChoice({ plannedDate: "2026-10-31", datePrecision: "DAY" }, "2026-11", { kind: "keep" }), {
+      plannedDate: "2026-11-30",
+      datePrecision: "DAY",
+    });
+    assert.deepEqual(resolveMoveChoice({ plannedDate: "2026-11-20", datePrecision: "MONTH_MID" }, "2026-12", { kind: "keep" }), {
+      plannedDate: "2026-12-20",
+      datePrecision: "MONTH_MID",
+    });
+  });
+  it("일 고르면 DAY, 구간 고르면 그 구간 끝날", () => {
+    const card = { plannedDate: "2026-11-30", datePrecision: "MONTH" as const };
+    assert.deepEqual(resolveMoveChoice(card, "2026-12", { kind: "day", day: 5 }), { plannedDate: "2026-12-05", datePrecision: "DAY" });
+    assert.deepEqual(resolveMoveChoice({ plannedDate: "2026-11-03", datePrecision: "DAY" }, "2026-12", { kind: "part", part: "MONTH" }), {
+      plannedDate: "2026-12-31",
+      datePrecision: "MONTH",
+    });
+    assert.deepEqual(resolveMoveChoice(card, "2026-12", { kind: "part", part: "MONTH_EARLY" }), {
+      plannedDate: "2026-12-10",
+      datePrecision: "MONTH_EARLY",
+    });
+  });
+  it("없는 날·틀린 값은 null", () => {
+    const card = { plannedDate: "2026-11-03", datePrecision: "DAY" as const };
+    assert.equal(resolveMoveChoice(card, "2027-02", { kind: "day", day: 29 }), null);
+    assert.equal(resolveMoveChoice(card, "2027-02", { kind: "day", day: 0 }), null);
+    assert.equal(resolveMoveChoice(card, "bad", { kind: "keep" }), null);
+  });
+  it("처음 자리: 손대지 않고 확인하면 예전과 같다", () => {
+    assert.deepEqual(defaultMoveChoice([{ plannedDate: "2026-10-31", datePrecision: "DAY" }], "2026-11"), { kind: "day", day: 30 });
+    assert.deepEqual(defaultMoveChoice([{ plannedDate: "2026-11-10", datePrecision: "MONTH_EARLY" }], "2026-12"), { kind: "part", part: "MONTH_EARLY" });
+    assert.deepEqual(
+      defaultMoveChoice(
+        [
+          { plannedDate: "2026-11-03", datePrecision: "DAY" },
+          { plannedDate: "2026-11-09", datePrecision: "DAY" },
+        ],
+        "2026-12",
+      ),
+      { kind: "keep" },
+    );
+    // 한 장의 기본값을 풀면 keep 과 같은 결과
+    for (const card of [
+      { plannedDate: "2026-01-31", datePrecision: "DAY" as const },
+      { plannedDate: "2026-11-30", datePrecision: "MONTH" as const },
+    ]) {
+      assert.deepEqual(
+        resolveMoveChoice(card, "2026-02", defaultMoveChoice([card], "2026-02")),
+        resolveMoveChoice(card, "2026-02", { kind: "keep" }),
+      );
+    }
+  });
+});

@@ -18,13 +18,14 @@ import {
   type MobileMonthState,
   type ProjectGroup,
 } from "@/lib/plans/board";
-import { groupByMonth, monthRange, parseMonth, plannedDateLabel } from "@/lib/plans/diff";
-import { moveDateToMonth, shiftDateByMonths } from "@/lib/plans/move";
+import { groupByMonth, monthRange, parseMonth, plannedDateLabel, type DatePrecision } from "@/lib/plans/diff";
+import { moveDateToMonth, resolveMoveChoice, shiftDateByMonths, type MoveChoice } from "@/lib/plans/move";
 import { erpToggleToast } from "@/lib/plans/erp";
 import { paidToggleToast, unpaidNote } from "@/lib/plans/paid";
 import type { BoardMonth, BoardResult, PlanCard, PlanErpState, PlanPaidState } from "@/services/plan.service";
 import { PlanBoardContext, usePlanBoard, type DragState, type PlanBoardActions } from "./board-context";
-import { PlanCardItem } from "./plan-card";
+import { SelectablePlanCard } from "./selectable-card";
+import { MoveDateDialog } from "./move-date-dialog";
 import { PlanCreateButton, PlanDialog, type PlanEditTarget } from "./plan-dialog";
 import { ProjectDialog, ProjectOpenButton } from "./project-dialog";
 import { jsonBody, monthLabel, planFetch } from "./plan-client";
@@ -55,11 +56,12 @@ interface MonthBoardProps {
 }
 
 /**
- * 서버가 준 카드 위에 겹치는 값. 달 이동이 바꾸는 것은 예정일과 version 뿐이다.
+ * 서버가 준 카드 위에 겹치는 값. 달 이동이 바꾸는 것은 예정일·날짜 단위(초/중순/말)·version 뿐이다.
  * "ERP 반영함"·"지급 완료" 표시는 version 을 올리지 않으므로 따로 겹친다.
  */
 interface LocalPatch {
   plannedDate: string;
+  datePrecision: DatePrecision;
   version: number;
   erpApplied: boolean;
   paid: boolean;
@@ -68,6 +70,21 @@ interface LocalPatch {
 interface DialogState {
   card: PlanCard;
   mode: "edit" | "cancel";
+}
+
+type DateValue = { plannedDate: string; datePrecision: DatePrecision };
+type MovedCard = { status: "moved"; id: string; title: string; prev: DateValue };
+type MoveOutcome =
+  | MovedCard
+  | { status: "skipped" }
+  | { status: "failed"; message: string; conflict: boolean };
+
+/** 드롭 뒤 날짜 휠 창을 기다리는 이동. 확인 전에는 화면·서버 어느 쪽도 바뀌지 않는다. */
+interface MoveRequest {
+  ids: string[];
+  targetMonth: string;
+  /** 창을 띄우기 전에 이미 빠진 카드 수(취소·마감·다른 프로젝트). */
+  skipped: number;
 }
 
 const MAX_TOAST_TITLE = 24;
@@ -98,7 +115,8 @@ export function MonthBoard({ board, showCompany, companyId, projectId, currentMo
         return {
           ...card,
           plannedDate: p.plannedDate,
-          plannedDateLabel: plannedDateLabel(p.plannedDate, card.datePrecision),
+          datePrecision: p.datePrecision,
+          plannedDateLabel: plannedDateLabel(p.plannedDate, p.datePrecision),
           version: p.version,
           erpApplied: p.erpApplied,
           paid: p.paid,
@@ -134,6 +152,7 @@ export function MonthBoard({ board, showCompany, companyId, projectId, currentMo
       if (!current) return prev;
       const merged: LocalPatch = {
         plannedDate: patch.plannedDate ?? map[cardId]?.plannedDate ?? current.plannedDate,
+        datePrecision: patch.datePrecision ?? map[cardId]?.datePrecision ?? current.datePrecision,
         version: patch.version ?? map[cardId]?.version ?? current.version,
         erpApplied: patch.erpApplied ?? map[cardId]?.erpApplied ?? current.erpApplied,
         paid: patch.paid ?? map[cardId]?.paid ?? current.paid,
@@ -151,65 +170,138 @@ export function MonthBoard({ board, showCompany, companyId, projectId, currentMo
   // --- 달 옮기기: 낙관적 갱신 → PATCH → 실패면 원위치, 성공이면 '되돌리기' 토스트 ---------------
 
   const patchDate = useCallback(
-    (cardId: string, version: number, plannedDate: string) =>
+    (cardId: string, version: number, plannedDate: string, datePrecision?: DatePrecision) =>
       planFetch<{ id: string; version: number }>(`/api/plans/items/${cardId}`, {
         method: "PATCH",
-        body: JSON.stringify({ version, plannedDate }),
+        // precision 이 안 바뀌면 보내지 않는다(서버가 기존 값으로 정규화).
+        body: JSON.stringify({ version, plannedDate, ...(datePrecision ? { datePrecision } : {}) }),
       }),
     [],
   );
 
   /**
-   * 한 번의 이동: 낙관적으로 먼저 옮기고 PATCH, 실패면 원위치. 성공하면 이동 전 날짜를 돌려준다.
-   * 토스트는 부르는 쪽이 띄운다(처음 이동과 되돌리기가 다른 말을 한다).
+   * 한 번의 이동: 낙관적으로 먼저 옮기고(날짜+단위 둘 다) PATCH, 실패면 둘 다 원위치.
+   * 성공하면 이동 전 값을 돌려준다. 토스트·refresh 는 부르는 쪽이 한다(여러 장을 묶어 한 번만 띄우려고).
    */
   const performMove = useCallback(
-    async (cardId: string, nextDate: string): Promise<{ title: string; prevDate: string } | null> => {
+    async (cardId: string, next: DateValue): Promise<MoveOutcome> => {
       const card = itemsRef.current.find((c) => c.id === cardId);
-      if (!card || card.status !== "PLANNED") return null;
-      if (inflight.current.has(cardId)) return null;
-      const prevDate = card.plannedDate;
-      if (nextDate === prevDate) return null;
+      if (!card || card.status !== "PLANNED") return { status: "skipped" };
+      if (inflight.current.has(cardId)) return { status: "skipped" };
+      const prev: DateValue = { plannedDate: card.plannedDate, datePrecision: card.datePrecision };
+      if (next.plannedDate === prev.plannedDate && next.datePrecision === prev.datePrecision) return { status: "skipped" };
 
       inflight.current.add(cardId);
-      applyPatch(cardId, { plannedDate: nextDate });
+      applyPatch(cardId, next);
       try {
-        const res = await patchDate(cardId, card.version, nextDate);
+        const precisionChanged = next.datePrecision !== prev.datePrecision;
+        const res = await patchDate(cardId, card.version, next.plannedDate, precisionChanged ? next.datePrecision : undefined);
         if (!res.ok) {
-          applyPatch(cardId, { plannedDate: prevDate });
-          toast.error(res.message);
-          // 낙관적 잠금에 걸렸으면 화면의 version 이 옛것이다. 서버 것으로 다시 그린다.
-          if (res.code === "CONFLICT") router.refresh();
-          return null;
+          applyPatch(cardId, prev);
+          // 낙관적 잠금에 걸렸으면 화면의 version 이 옛것이다 — 부르는 쪽이 서버 것으로 다시 그린다.
+          return { status: "failed", message: res.message, conflict: res.code === "CONFLICT" };
         }
         applyPatch(cardId, { version: res.data.version });
-        return { title: card.title, prevDate };
+        return { status: "moved", id: cardId, title: card.title, prev };
       } finally {
         inflight.current.delete(cardId);
       }
     },
-    [applyPatch, patchDate, router],
+    [applyPatch, patchDate],
   );
 
-  const moveTo = useCallback(
-    async (cardId: string, nextDate: string) => {
-      const moved = await performMove(cardId, nextDate);
-      if (!moved) return;
-      const targetMonth = nextDate.slice(0, 7);
-      const outside = !keys.includes(targetMonth);
-      toast.success(`'${clipTitle(moved.title)}' → ${monthLabel(targetMonth)}${outside ? " (지금 범위 밖)" : ""}`, {
+  /** 성공한 이동 전부를 순서대로 되돌린다. */
+  const undoMoves = useCallback(
+    async (moved: MovedCard[]) => {
+      let done = 0;
+      let conflict = false;
+      let message: string | null = null;
+      for (const m of moved) {
+        const r = await performMove(m.id, m.prev);
+        if (r.status === "moved") done += 1;
+        else if (r.status === "failed") {
+          conflict = conflict || r.conflict;
+          message = message ?? r.message;
+        }
+      }
+      if (message) toast.error(message);
+      if (conflict) router.refresh();
+      if (done > 0) toast.success(moved.length === 1 ? `'${clipTitle(moved[0].title)}' 계획을 되돌렸습니다.` : `${done}개 계획을 되돌렸습니다.`);
+    },
+    [performMove, router],
+  );
+
+  /** 이동 결과 토스트 하나(+ 되돌리기 하나). attempted = 실제로 옮기려 한 장수, skipped = 건너뛴 장수. */
+  const announceMoves = useCallback(
+    (moved: MovedCard[], attempted: number, skipped: number, targetMonth: string) => {
+      const note = skipped > 0 ? ` · ${skipped}개는 건너뜀` : "";
+      if (moved.length === 0) {
+        if (attempted === 0) toast.message(`옮길 계획이 없습니다${note}`);
+        return;
+      }
+      const outside = !keys.includes(targetMonth) ? " (지금 범위 밖)" : "";
+      const text =
+        moved.length < attempted
+          ? `${attempted}개 중 ${moved.length}개 옮김`
+          : moved.length === 1
+            ? `'${clipTitle(moved[0].title)}' → ${monthLabel(targetMonth)}`
+            : `${moved.length}개 계획 → ${monthLabel(targetMonth)}`;
+      toast.success(`${text}${outside}${note}`, {
         duration: 6000,
-        action: {
-          label: "되돌리기",
-          onClick: () => {
-            void performMove(cardId, moved.prevDate).then((undone) => {
-              if (undone) toast.success(`'${clipTitle(undone.title)}' 계획을 되돌렸습니다.`);
-            });
-          },
-        },
+        action: { label: "되돌리기", onClick: () => void undoMoves(moved) },
       });
     },
-    [performMove, keys],
+    [keys, undoMoves],
+  );
+
+  /** 메뉴 경로(이전·다음 달 / moveToMonth): 한 장을 바로 옮긴다. precision 은 그대로. */
+  const moveTo = useCallback(
+    async (cardId: string, nextDate: string) => {
+      const card = itemsRef.current.find((c) => c.id === cardId);
+      if (!card) return;
+      const r = await performMove(cardId, { plannedDate: nextDate, datePrecision: card.datePrecision });
+      if (r.status === "failed") {
+        toast.error(r.message);
+        if (r.conflict) router.refresh();
+        return;
+      }
+      if (r.status === "moved") announceMoves([r], 1, 0, nextDate.slice(0, 7));
+    },
+    [performMove, announceMoves, router],
+  );
+
+  /** 날짜 휠에서 「옮기기」: 고른 값을 카드마다 풀어 순서대로 하나씩 PATCH(동시 X). 토스트는 한 번. */
+  const executeMove = useCallback(
+    async (ids: string[], targetMonth: string, choice: MoveChoice, prefiltered: number) => {
+      let skipped = prefiltered;
+      const plan: Array<{ id: string; next: DateValue }> = [];
+      for (const id of ids) {
+        const card = itemsRef.current.find((c) => c.id === id);
+        const next = card && card.status === "PLANNED" ? resolveMoveChoice(card, targetMonth, choice) : null;
+        if (!card || !next || (next.plannedDate === card.plannedDate && next.datePrecision === card.datePrecision)) {
+          skipped += 1;
+          continue;
+        }
+        plan.push({ id, next });
+      }
+      const moved: MovedCard[] = [];
+      let failed = 0;
+      let conflict = false;
+      let message: string | null = null;
+      for (const step of plan) {
+        const r = await performMove(step.id, step.next);
+        if (r.status === "moved") moved.push(r);
+        else if (r.status === "failed") {
+          failed += 1;
+          conflict = conflict || r.conflict;
+          message = message ?? r.message;
+        } else skipped += 1;
+      }
+      if (message) toast.error(message);
+      if (conflict) router.refresh();
+      announceMoves(moved, moved.length + failed, skipped, targetMonth);
+    },
+    [performMove, announceMoves, router],
   );
 
   const moveToMonth = useCallback(
@@ -277,11 +369,120 @@ export function MonthBoard({ board, showCompany, companyId, projectId, currentMo
     [applyPatch],
   );
 
+  // --- 여러 장 선택 · 드래그 시작 · 드롭 → 날짜 휠 창 -----------------------------------------
+  // 상태는 전부 이 보드에 산다: selected(고른 카드 id), dragging(끄는 중인 묶음), moveRequest(창을 기다리는 이동).
+  const [selectedRaw, setSelectedRaw] = useState<ReadonlySet<string>>(() => new Set());
+  const [moveRequest, setMoveRequest] = useState<MoveRequest | null>(null);
+
+  // 서버가 새로 그려 사라졌거나 더는 옮길 수 없게 된(취소·마감) 카드는 선택에서 빠진 것으로 본다.
+  const selectedIds = useMemo<ReadonlySet<string>>(() => {
+    if (selectedRaw.size === 0) return selectedRaw;
+    return new Set(items.filter((c) => selectedRaw.has(c.id) && c.status === "PLANNED").map((c) => c.id));
+  }, [selectedRaw, items]);
+
+  const toggleSelect = useCallback((cardId: string) => {
+    setSelectedRaw((prev) => {
+      const next = new Set(prev);
+      if (next.has(cardId)) next.delete(cardId);
+      else next.add(cardId);
+      return next;
+    });
+  }, []);
+  const clearSelection = useCallback(() => setSelectedRaw(new Set()), []);
+
+  // Esc = 선택 해제. 창(다이얼로그)·메뉴가 열려 있으면 그쪽 Esc 이므로 건드리지 않는다.
+  useEffect(() => {
+    if (selectedRaw.size === 0) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      if (document.querySelector('[role="dialog"], [role="menu"]')) return;
+      setSelectedRaw(new Set());
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [selectedRaw.size]);
+
+  // 여러 장을 끌 때 드래그 이미지를 「3개」 pill 로 바꾼다. 카드 쪽 dragstart 뒤에 창(window)에서 받는다.
+  useEffect(() => {
+    if (selectedIds.size < 2) return;
+    const onDragStart = (e: globalThis.DragEvent) => {
+      const id = (e.target instanceof Element ? e.target.closest("[data-plan-id]") : null)?.getAttribute("data-plan-id");
+      if (!id || !selectedIds.has(id) || !e.dataTransfer) return;
+      const pill = document.createElement("div");
+      pill.textContent = `${selectedIds.size}개`;
+      pill.style.cssText =
+        "position:fixed;top:-100px;left:-100px;padding:6px 14px;border-radius:9999px;background:#007AFF;color:#fff;font:600 14px -apple-system,system-ui,sans-serif;";
+      document.body.appendChild(pill);
+      e.dataTransfer.setDragImage(pill, 20, 16);
+      setTimeout(() => pill.remove(), 0);
+    };
+    window.addEventListener("dragstart", onDragStart);
+    return () => window.removeEventListener("dragstart", onDragStart);
+  }, [selectedIds]);
+
+  const startDrag = useCallback(
+    (cardId: string): number => {
+      const card = itemsRef.current.find((c) => c.id === cardId);
+      if (!card || card.status !== "PLANNED") return 0;
+      const group = selectedIds.has(cardId)
+        ? itemsRef.current.filter((c) => selectedIds.has(c.id) && c.status === "PLANNED")
+        : [card];
+      setDragging({
+        ids: group.map((c) => c.id),
+        byId: Object.fromEntries(group.map((c) => [c.id, true as const])),
+        months: group.map((c) => c.plannedDate.slice(0, 7)),
+        projectIds: group.map((c) => c.projectId),
+      });
+      return group.length;
+    },
+    [selectedIds],
+  );
+
+  const requestMove = useCallback((ids: string[], targetMonth: string, dropProjectId?: string) => {
+    if (!parseMonth(targetMonth)) return;
+    const eligible = ids.filter((id) => {
+      const c = itemsRef.current.find((x) => x.id === id);
+      return c && c.status === "PLANNED" && (dropProjectId === undefined || c.projectId === dropProjectId);
+    });
+    if (eligible.length === 0) {
+      toast.message("옮길 수 있는 계획이 없습니다.");
+      return;
+    }
+    setMoveRequest({ ids: eligible, targetMonth, skipped: ids.length - eligible.length });
+  }, []);
+
+  const confirmMove = useCallback(
+    (choice: MoveChoice) => {
+      const req = moveRequest;
+      if (!req) return;
+      setMoveRequest(null);
+      setSelectedRaw(new Set());
+      void executeMove(req.ids, req.targetMonth, choice, req.skipped);
+    },
+    [moveRequest, executeMove],
+  );
+
+  const moveDialogCards = useMemo(
+    () =>
+      moveRequest
+        ? moveRequest.ids
+            .map((id) => items.find((c) => c.id === id))
+            .filter((c): c is PlanCard => c !== undefined && c.status === "PLANNED")
+        : [],
+    [moveRequest, items],
+  );
+
   const actions = useMemo<PlanBoardActions>(
     () => ({
       canDrag,
       dragging,
       setDragging,
+      startDrag,
+      requestMove,
+      selectedIds,
+      hasSelection: selectedIds.size > 0,
+      toggleSelect,
+      clearSelection,
       moveToMonth,
       shiftMonth,
       openEdit: (card) => setDialog({ card, mode: "edit" }),
@@ -295,7 +496,7 @@ export function MonthBoard({ board, showCompany, companyId, projectId, currentMo
       toggleErpApplied,
       togglePaid,
     }),
-    [canDrag, dragging, moveToMonth, shiftMonth, swipeOpenId, board.isExecutive, toggleErpApplied, togglePaid, router],
+    [canDrag, dragging, startDrag, requestMove, selectedIds, toggleSelect, clearSelection, moveToMonth, shiftMonth, swipeOpenId, board.isExecutive, toggleErpApplied, togglePaid, router],
   );
 
   // --- 모바일 달 탭: 한 달씩 보기(lib/plans/board.ts) ------------------------------------
@@ -430,8 +631,39 @@ export function MonthBoard({ board, showCompany, companyId, projectId, currentMo
 
       {canDrag && hasEditablePlans && (
         <p className="text-caption2 text-[var(--apple-tertiary-label)]">
-          카드를 다른 달 칸으로 끌어다 놓으면 예정일이 그 달로 옮겨집니다. 오른쪽 클릭이나 … 버튼으로도 옮길 수 있습니다.
+          카드를 다른 달 칸으로 끌어다 놓으면 날짜를 고르는 창이 뜹니다. 체크해서 여러 개를 한꺼번에 옮길 수 있어요. 오른쪽 클릭이나 … 버튼으로도 옮길 수 있습니다.
         </p>
+      )}
+
+      {canDrag && selectedIds.size > 0 && (
+        <div
+          role="status"
+          className="glass-strong fixed bottom-6 left-1/2 z-40 flex max-w-[calc(100%-2rem)] -translate-x-1/2 items-center gap-3 rounded-full px-4 py-2 text-footnote text-[var(--apple-label)]"
+        >
+          <span className="font-semibold tabular-nums">{selectedIds.size}개 선택됨</span>
+          <span className="hidden text-[var(--apple-secondary-label)] md:inline">다른 달 칸으로 끌어 옮기세요</span>
+          <button
+            type="button"
+            onClick={clearSelection}
+            className="rounded-full px-2.5 py-1 font-medium text-[var(--apple-blue)] transition-colors hover:bg-[var(--apple-tertiary-system-fill)] focus-visible:outline focus-visible:outline-2 focus-visible:outline-[var(--apple-blue)]"
+          >
+            선택 해제
+          </button>
+        </div>
+      )}
+
+      {moveRequest && moveDialogCards.length > 0 && (
+        <MoveDateDialog
+          key={`${moveRequest.targetMonth}:${moveRequest.ids.join(",")}`}
+          open
+          onOpenChange={(open) => {
+            if (!open) setMoveRequest(null);
+          }}
+          cards={moveDialogCards}
+          targetMonth={moveRequest.targetMonth}
+          skipped={moveRequest.skipped}
+          onConfirm={confirmMove}
+        />
       )}
 
       {dialog && editTarget && (
@@ -479,10 +711,12 @@ function MonthColumn({
 }) {
   const board = usePlanBoardStrict();
   const dragging = board.dragging;
+  // 끄는 것 중 하나라도 다른 달이면(서랍 안에서는 그 프로젝트 카드 중에서) 받는다.
   const accepts =
     dragging !== null &&
-    dragging.month !== month.month &&
-    (dropProjectId === undefined || dragging.projectId === dropProjectId);
+    dragging.ids.some(
+      (_, i) => dragging.months[i] !== month.month && (dropProjectId === undefined || dragging.projectIds[i] === dropProjectId),
+    );
 
   const [over, setOver] = useState(false);
   const depth = useRef(0);
@@ -525,10 +759,10 @@ function MonthColumn({
       depth.current = 0;
       setOver(false);
       if (!accepts || !dragging) return;
-      board.moveToMonth(dragging.id, month.month);
+      board.requestMove(dragging.ids, month.month, dropProjectId);
       board.setDragging(null);
     },
-    [accepts, dragging, board, month.month],
+    [accepts, dragging, board, month.month, dropProjectId],
   );
 
   const highlight = accepts && over;
@@ -601,7 +835,7 @@ function MonthColumn({
         ) : (
           <div className="flex flex-col gap-2.5">
             {month.items.map((card) => (
-              <PlanCardItem key={card.id} card={card} showCompany={showCompany} showProject={showProject} />
+              <SelectablePlanCard key={card.id} card={card} showCompany={showCompany} showProject={showProject} />
             ))}
             {accepts && (
               <p
