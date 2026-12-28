@@ -102,14 +102,6 @@ async function getDashboardData(monthKey?: string) {
     pendingCountQ = pendingCountQ.eq("submitted_by_id", authUser.id);
   }
 
-  const approvedCountQ = supabase
-    .from("expenses")
-    .select("id", { count: "exact", head: true })
-    .eq("status", "APPROVED")
-    .eq("submitted_by_id", authUser.id)
-    .gte("created_at", startOfMonth)
-    .lte("created_at", endOfMonth);
-
   const recentQ = supabase
     .from("expenses")
     .select("id, title, amount, status, type, created_at, is_urgent, is_pre_paid, pre_paid_percentage")
@@ -117,7 +109,7 @@ async function getDashboardData(monthKey?: string) {
     .order("created_at", { ascending: false })
     .limit(5);
 
-  // Execute all 5 queries in parallel with a hard timeout. If a query hangs
+  // Execute all 4 queries in parallel with a hard timeout. If a query hangs
   // (PostgREST stall, pooler exhaustion, network blip), we don't want users
   // staring at a permanent skeleton — we'd rather show zeros and let them
   // refresh. The retry on next request usually succeeds.
@@ -134,20 +126,18 @@ async function getDashboardData(monthKey?: string) {
     approvedExpensesRes,
     submittedCountRes,
     pendingCountRes,
-    approvedCountRes,
     recentExpensesRes,
   ] = await Promise.all([
     Promise.race([approvedAmountQ.then((r) => ({ data: r.data, count: r.count })), timeoutPromise]),
     Promise.race([submittedCountQ.then((r) => ({ data: r.data, count: r.count })), timeoutPromise]),
     Promise.race([pendingCountQ.then((r) => ({ data: r.data, count: r.count })), timeoutPromise]),
-    Promise.race([approvedCountQ.then((r) => ({ data: r.data, count: r.count })), timeoutPromise]),
     Promise.race([recentQ.then((r) => ({ data: r.data, count: r.count })), timeoutPromise]),
   ]).finally(() => clearTimeout(timer)); // 쿼리가 먼저 끝나면 뒤늦은 "timeout" 오탐 로그를 막는다(레이아웃과 같은 방식).
 
   const approvedExpenses = approvedExpensesRes.data ?? [];
   const submittedCount = submittedCountRes.count ?? 0;
   const pendingCount = pendingCountRes.count ?? 0;
-  const approvedCount = approvedCountRes.count ?? 0;
+  const approvedCount = approvedExpensesRes.count ?? 0;
   // 금액으로 정한 선지급(0028)은 별도 표라 supabase 로는 못 읽는다 — 칩에 금액을 붙이려고 따로 읽는다.
   const recentRows = recentExpensesRes.data ?? [];
   const fixedPrePaid = await getPrePaidFixedAmounts(

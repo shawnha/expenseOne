@@ -87,15 +87,16 @@ export function AdminQuickEditDialog({
     }
   }, [open, expense]);
 
-  // Fetch companies once
+  // 목록에 대기·전체 내역 두 개가 함께 있어도 열린 편집창만 조회한다.
   useEffect(() => {
+    if (!open || companies.length) return;
     fetch("/api/companies")
       .then((res) => res.ok ? res.json() : null)
       .then((json) => {
         if (json?.data) setCompanies(json.data);
       })
       .catch(() => {});
-  }, []);
+  }, [open, companies.length]);
 
   const handleSave = useCallback(async () => {
     if (!expense) return;
