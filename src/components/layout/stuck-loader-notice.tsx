@@ -1,5 +1,6 @@
 "use client";
 
+import { usePathname } from "next/navigation";
 import { useEffect, useState } from "react";
 
 // ---------------------------------------------------------------------------
@@ -55,10 +56,35 @@ async function collect(): Promise<Diagnostics> {
 }
 
 export function StuckLoaderNotice() {
+  const pathname = usePathname();
+  return <RouteNotice key={pathname} />;
+}
+
+function RouteNotice() {
   const [diag, setDiag] = useState<Diagnostics | null>(null);
 
   useEffect(() => {
     let cancelled = false;
+    const initialUrl = location.href;
+    // 읽기 전용 상세 경로에서 목록 뼈대가 멈춘 경우만 한 번 복구한다.
+    // 다른 탭이나 폼을 건드리지 않고 같은 요청의 반복 새로고침을 막는다.
+    const retryDetail = () => {
+      if (cancelled || location.href !== initialUrl || !navigator.onLine ||
+          document.visibilityState !== "visible" ||
+          !/^\/expenses\/[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}\/?$/i.test(location.pathname) ||
+          document.querySelector('form, [role="dialog"], [contenteditable="true"]') ||
+          !document.querySelector("[data-expense-loading]")?.getClientRects().length) return;
+      try {
+        const key = "eo-detail-retry";
+        if (sessionStorage.getItem(key) === location.pathname) return;
+        sessionStorage.setItem(key, location.pathname);
+        location.reload();
+      } catch { /* 저장소를 쓸 수 없으면 수동 복구만 제공한다. */ }
+    };
+    const retry = setTimeout(() => {
+      document.addEventListener("visibilitychange", retryDetail);
+      retryDetail();
+    }, 6000);
     const timer = setTimeout(() => {
       // 스켈레톤은 animate-pulse로 통일돼 있다. 남아 있으면 아직 안 끝난 것.
       if (!document.querySelector(".animate-pulse")) return;
@@ -68,6 +94,8 @@ export function StuckLoaderNotice() {
     }, STUCK_AFTER_MS);
     return () => {
       cancelled = true;
+      document.removeEventListener("visibilitychange", retryDetail);
+      clearTimeout(retry);
       clearTimeout(timer);
     };
   }, []);

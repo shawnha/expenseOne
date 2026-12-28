@@ -169,6 +169,7 @@ export default async function DashboardLayout({
 
   return (
     <>
+      <SplashDismiss />
       <PullToRefresh />
       <PushPrompt />
       <WelcomeTourGate role={cachedUser?.role ?? "MEMBER"} enabled={cachedUser != null && !showCompanyModal} />

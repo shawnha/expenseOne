@@ -1,6 +1,6 @@
 export default function ExpensesLoading() {
   return (
-    <div className="flex flex-col gap-4 sm:gap-5 animate-pulse">
+    <div data-expense-loading="" className="flex flex-col gap-4 sm:gap-5 animate-pulse">
       {/* Header skeleton */}
       <div>
         <div className="h-6 w-24 rounded-lg bg-[var(--apple-tertiary-system-fill)]" />

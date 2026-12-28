@@ -705,7 +705,7 @@ async function listExpenses(query: ExpenseListQuery, userId: string, scope: "own
     : null;
 
   // Execute queries in parallel
-  const [items, totalResult, amountResult] = await Promise.all([
+  const [items, totalResult] = await Promise.all([
     collapsedRows ?? db
       .select({
         expense: expenses,
@@ -736,18 +736,20 @@ async function listExpenses(query: ExpenseListQuery, userId: string, scope: "own
       )
       .limit(limit)
       .offset(offset),
+    // 건수와 순액을 같은 조회에서 계산한다. 묶음은 대표 행의 전체 순액을 한 번만 포함한다.
     collapse
-      ? db.select({ count: count() }).from(heads).where(eq(heads.rn, 1))
-      : db.select({ count: count() }).from(expenses).where(whereClause),
-    // 반품(REFUND)은 차감 처리된 net 합계
-    db
-      .select({ totalAmount: sql<string>`coalesce(sum(${signedAmount}), 0)` })
-      .from(expenses)
-      .where(whereClause),
+      ? db.select({
+          count: count(),
+          totalAmount: sql<string>`coalesce(sum(${heads.memberTotal}), 0)`,
+        }).from(heads).where(eq(heads.rn, 1))
+      : db.select({
+          count: count(),
+          totalAmount: sql<string>`coalesce(sum(${signedAmount}), 0)`,
+        }).from(expenses).where(whereClause),
   ]);
 
   const total = totalResult[0]?.count ?? 0;
-  const totalAmount = Number(amountResult[0]?.totalAmount ?? 0);
+  const totalAmount = Number(totalResult[0]?.totalAmount ?? 0);
 
   return {
     data: items.map((row) => ({
