@@ -1850,6 +1850,7 @@ export async function approveExpense(
     expense.id,
     expense.title,
     {
+      category: updated.category,
       amount: expense.amount,
       approverName: adminUser[0]?.name ?? "관리자",
       submitterName: submitterUser[0]?.name ?? "요청자",
@@ -1936,6 +1937,7 @@ export async function revertApproval(expenseId: string, adminId: string) {
     expense.id,
     expense.title,
     {
+      category: updated.category,
       amount: expense.amount,
       submitterName: submitterUser?.name ?? "요청자",
       submitterEmail: submitterUser?.email ?? "",

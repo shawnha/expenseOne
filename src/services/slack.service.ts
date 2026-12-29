@@ -1,3 +1,4 @@
+import { canPostCategorySlack } from "./category-slack.service";
 // ---------------------------------------------------------------------------
 // Slack Bot API Service — #99-expenses 채널 멘션 알림
 //
@@ -300,11 +301,13 @@ async function deletePostedMessages(params: {
  * user ID가 다르므로 메시지 본문을 대상별로 따로 만들어야 한다.
  */
 async function sendToTargets(params: {
+  categories: string[];
   companyId?: string | null;
   submitterEmail: string;
   submitterName: string;
   buildText: (mention: string) => string;
 }): Promise<SlackPostResult> {
+  if (!(await canPostCategorySlack(params.categories))) return { primary: null, mirror: null };
   const { primary, mirror } = await resolveTargets(params.companyId);
 
   if (!primary && !mirror) {
@@ -375,6 +378,7 @@ export async function notifySlackCorporateCard(params: {
   const companyName = await getCompanyName(params.companyId);
 
   return sendToTargets({
+    categories: [params.category],
     companyId: params.companyId,
     submitterEmail: params.submitterEmail,
     submitterName: params.submitterName,
@@ -401,6 +405,7 @@ export async function notifySlackCorporateCard(params: {
  * 법카 묶음(여러 결제를 한 번에) → 묶음 한 번만 올린다. 다시 올려 건수가 늘면 예전 메시지를 지우고 새로 올린다.
  */
 export async function notifySlackCardBundle(params: {
+  itemCategories: string[];
   submitterEmail: string;
   submitterName: string;
   title: string;
@@ -425,6 +430,7 @@ export async function notifySlackCardBundle(params: {
       : `${params.firstDate.replace(/-/g, ".")} ~ ${params.lastDate.replace(/-/g, ".")}`
     : null;
   const posted = await sendToTargets({
+    categories: [params.category, ...params.itemCategories],
     companyId: params.companyId,
     submitterEmail: params.submitterEmail,
     submitterName: params.submitterName,
@@ -481,6 +487,7 @@ export async function notifySlackDepositRequest(params: {
   const companyName = await getCompanyName(params.companyId);
 
   return sendToTargets({
+    categories: [params.category],
     companyId: params.companyId,
     submitterEmail: params.submitterEmail,
     submitterName: params.submitterName,
@@ -534,6 +541,7 @@ export async function notifySlackRefund(params: {
   const companyName = await getCompanyName(params.companyId);
 
   return sendToTargets({
+    categories: [params.category],
     companyId: params.companyId,
     submitterEmail: params.submitterEmail,
     submitterName: params.submitterName,
@@ -575,6 +583,7 @@ function prePaidSlackLine(params: {
  * 후지급 요청 → 제출자 멘션 + 선지급/후지급 금액. 관리자 승인이 필요한 액션.
  */
 export async function notifySlackRemainingPaymentRequest(params: {
+  category: string;
   submitterEmail: string;
   submitterName: string;
   title: string;
@@ -596,6 +605,7 @@ export async function notifySlackRemainingPaymentRequest(params: {
   const remainingAmount = params.amount - prePaidAmount;
 
   return sendToTargets({
+    categories: [params.category],
     companyId: params.companyId,
     submitterEmail: params.submitterEmail,
     submitterName: params.submitterName,
@@ -622,6 +632,7 @@ export async function notifySlackRemainingPaymentRequest(params: {
  * 요청 알림(notifySlackRemainingPaymentRequest)과 짝을 이룬다.
  */
 export async function notifySlackRemainingPaymentApproved(params: {
+  category: string;
   submitterEmail: string;
   submitterName: string;
   title: string;
@@ -644,6 +655,7 @@ export async function notifySlackRemainingPaymentApproved(params: {
   const remainingAmount = params.amount - prePaidAmount;
 
   return sendToTargets({
+    categories: [params.category],
     companyId: params.companyId,
     submitterEmail: params.submitterEmail,
     submitterName: params.submitterName,
@@ -670,6 +682,7 @@ export async function notifySlackRemainingPaymentApproved(params: {
  * 입금요청 승인 → 요청자 멘션
  */
 export async function notifySlackApproved(params: {
+  category: string;
   submitterEmail: string;
   submitterName: string;
   approverName: string;
@@ -698,6 +711,7 @@ export async function notifySlackApproved(params: {
   const remainingAmount = params.amount - prePaidAmount;
 
   return sendToTargets({
+    categories: [params.category],
     companyId: params.companyId,
     submitterEmail: params.submitterEmail,
     submitterName: params.submitterName,
@@ -729,6 +743,7 @@ export async function notifySlackApproved(params: {
  * 승인 번복 → 요청자 멘션. 이미 게시된 '입금 완료' 메시지에 대한 정정 알림.
  */
 export async function notifySlackApprovalReverted(params: {
+  category: string;
   submitterEmail: string;
   submitterName: string;
   title: string;
@@ -741,6 +756,7 @@ export async function notifySlackApprovalReverted(params: {
   const companyName = await getCompanyName(params.companyId);
 
   return sendToTargets({
+    categories: [params.category],
     companyId: params.companyId,
     submitterEmail: params.submitterEmail,
     submitterName: params.submitterName,
@@ -797,6 +813,7 @@ export async function updateSlackExpenseMessage(params: {
   const isCorporateCard = params.type === "CORPORATE_CARD";
 
   return sendToTargets({
+    categories: [params.category],
     companyId: params.companyId,
     submitterEmail: params.submitterEmail,
     submitterName: params.submitterName,
@@ -867,6 +884,7 @@ export async function notifySlackDepositConvertedToCard(params: {
   const companyName = await getCompanyName(params.companyId);
 
   return sendToTargets({
+    categories: [params.category],
     companyId: params.companyId,
     submitterEmail: params.submitterEmail,
     submitterName: params.submitterName,

@@ -101,6 +101,7 @@ export async function POST(request: NextRequest, context: RouteContext) {
       ).catch((err) => console.error("[Push] 후지급 승인 알림 실패:", err)),
       submitter
         ? notifySlackRemainingPaymentApproved({
+            category: updated.category,
             submitterEmail: submitter.email,
             submitterName: submitter.name,
             title: expense.title,

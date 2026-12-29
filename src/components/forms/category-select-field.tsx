@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import { CategorySlackControl } from "./category-slack-control";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { CATEGORY_OPTIONS } from "@/lib/validations/expense-form";
@@ -182,6 +183,7 @@ export function CategorySelectField({
         )}
       </div>
 
+      <CategorySlackControl category={value} />
       {error && <p className="text-xs text-[var(--apple-red)]">{error}</p>}
     </div>
   );
