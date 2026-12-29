@@ -1,3 +1,4 @@
+import { hasExpenseCompanyGrant } from "@/lib/db/expense-company-access";
 import { db } from "@/lib/db";
 import { expenses } from "@/lib/db/schema";
 import { and, eq, notInArray, sql } from "drizzle-orm";
@@ -76,4 +77,20 @@ export async function getMyCustomCategories(userId: string): Promise<string[]> {
     console.error("[category] 내 카테고리 조회 실패:", err);
     return [];
   }
+}
+
+// 선택한 법인이 본인 소속이거나 비용 조회 권한이 있는 경우에만 이름을 공유한다.
+export async function getSharedCategories(userId: string, companyId: string) {
+  const rows = await db.execute<{ category: string }>(sql`
+    SELECT DISTINCT ON (lower(btrim(e.category))) btrim(e.category) AS category
+    FROM expenseone.expenses e
+    JOIN expenseone.companies c ON c.id = e.company_id AND c.is_active
+    JOIN expenseone.users u ON u.id = ${userId}::uuid AND u.is_active
+    WHERE c.id = ${companyId}::uuid
+      AND (u.company_id = c.id OR u.role = 'ADMIN' OR ${hasExpenseCompanyGrant(sql`u.id`, sql`c.id`)})
+      AND e.status IN ('SUBMITTED', 'APPROVED')
+      AND NOT e.auto_classified AND btrim(e.category) <> ''
+    ORDER BY lower(btrim(e.category)), e.created_at DESC, e.id DESC
+  `);
+  return rows.map(row => row.category);
 }

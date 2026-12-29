@@ -640,6 +640,7 @@ export default function CorporateCardForm({ initialCompanies, prefillData, myCat
               control={control}
               render={({ field }) => (
                 <CategorySelectField
+                  companyId={companyId}
                   value={field.value ?? ""}
                   onChange={field.onChange}
                   myCategories={myCategories}

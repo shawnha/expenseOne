@@ -382,7 +382,7 @@ export default function SettlementBatchForm({ initialCompanies, myCategories }: 
             <Input type="date" value={dueDate} onChange={(e) => setDueDate(e.target.value)} disabled={running} className={control} />
           </label>
         </div>
-        <CategorySelectField value={category} onChange={setCategory} myCategories={myCategories} />
+        <CategorySelectField companyId={companyId} value={category} onChange={setCategory} myCategories={myCategories} />
       </section>
 
       <section aria-label="정산서 한 번에 올리기">

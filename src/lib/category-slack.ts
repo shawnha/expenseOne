@@ -8,13 +8,9 @@ export function categoryKey(category: string) {
   )?.value.toLowerCase() ?? value;
 }
 
-export function isMovingCategory(category: string) {
-  return categoryKey(category) === "이사";
-}
-
 export async function allowCategorySlack(categories: string[], hasMute: (keys: string[]) => Promise<boolean>) {
   const keys = [...new Set(categories.map(categoryKey))];
-  if (!keys.length || keys.includes("") || categories.some(isMovingCategory)) return false;
+  if (!keys.length || keys.includes("")) return false;
   // 설정을 읽지 못하면 채널 공개를 보류한다. 비용 처리와 푸시는 계속 진행한다.
   try {
     return !(await hasMute(keys));

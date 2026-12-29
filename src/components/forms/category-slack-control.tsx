@@ -2,11 +2,12 @@
 
 import { useEffect, useState } from "react";
 import { toast } from "sonner";
-import { categoryKey, isMovingCategory } from "@/lib/category-slack";
+import { categoryKey } from "@/lib/category-slack";
 import { getCategoryLabel } from "@/lib/utils/expense-utils";
 
 export function CategorySlackControl({ category }: { category: string }) {
   const [muted, setMuted] = useState<string[] | null>(null);
+  const [admin, setAdmin] = useState(false);
   const [saving, setSaving] = useState(false);
   const [failed, setFailed] = useState(false);
   const [retry, setRetry] = useState(0);
@@ -17,7 +18,9 @@ export function CategorySlackControl({ category }: { category: string }) {
       .then(async response => {
         if (!response.ok) throw new Error();
         const data = await response.json();
-        if (!controller.signal.aborted) setMuted(data.muted);
+        if (controller.signal.aborted) return;
+        setAdmin(data.admin);
+        setMuted(data.muted);
       })
       .catch(() => {
         if (!controller.signal.aborted) setFailed(true);
@@ -27,9 +30,6 @@ export function CategorySlackControl({ category }: { category: string }) {
 
   const key = categoryKey(category || "");
   if (!key) return null;
-  if (isMovingCategory(key)) {
-    return <p className="text-xs text-[var(--apple-secondary-label)]">이사 · 모든 법인에서 슬랙 알림 꺼짐</p>;
-  }
   if (failed) return (
     <button type="button" className="text-xs text-[var(--apple-blue)]"
       onClick={() => { setFailed(false); setRetry(n => n + 1); }}>
@@ -37,6 +37,9 @@ export function CategorySlackControl({ category }: { category: string }) {
     </button>
   );
   if (!muted) return null;
+  if (!admin) return muted.includes(key)
+    ? <p className="text-xs text-[var(--apple-secondary-label)]">모든 법인에서 슬랙 알림 꺼짐</p>
+    : null;
 
   async function change(enabled: boolean) {
     const name = getCategoryLabel(category.trim());

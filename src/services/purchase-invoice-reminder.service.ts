@@ -2,7 +2,7 @@ import { db } from "@/lib/db";
 import { expenses, purchaseInvoiceLines, users } from "@/lib/db/schema";
 import { and, eq, isNull, lte, inArray } from "drizzle-orm";
 import { sendPushToAdmins, sendPushToUser } from "@/services/push.service";
-import { categoryKey, isMovingCategory } from "@/lib/category-slack";
+import { categoryKey } from "@/lib/category-slack";
 import { mutedCategoryKeys } from "./category-slack.service";
 import { notifySlackDirect, notifySlackText } from "@/services/slack.service";
 import { deriveInvoiceAmounts, invoiceDueDate } from "@/services/expense.service";
@@ -129,7 +129,7 @@ export async function runInvoiceReminder() {
       const muted = new Set(await mutedCategoryKeys());
       const visible = lines.filter((_, i) => {
         const category = rows[i].category;
-        return !isMovingCategory(category) && !muted.has(categoryKey(category));
+        return !muted.has(categoryKey(category));
       });
       if (!visible.length) return;
       const text = buildReminderSlackText(stage, visible, { appUrl, dueDate });

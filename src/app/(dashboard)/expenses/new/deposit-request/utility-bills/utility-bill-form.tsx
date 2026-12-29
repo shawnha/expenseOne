@@ -201,7 +201,7 @@ export function UtilityBillForm({ companies, categories, userCompanyId }: {
             }} />
           )}
         </div>
-        <CategorySelectField value={category} myCategories={[...new Set([UTILITY_BILL_CATEGORY, ...categories])]} onChange={(value) => { setCategory(value); resetConfirmation(); }} />
+        <CategorySelectField companyId={companyId} value={category} myCategories={[...new Set([UTILITY_BILL_CATEGORY, ...categories])]} onChange={(value) => { setCategory(value); resetConfirmation(); }} />
       </fieldset>
 
       <label
