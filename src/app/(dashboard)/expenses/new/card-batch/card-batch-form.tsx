@@ -612,7 +612,7 @@ export default function CardBatchForm({ initialCompanies, myCategories = [], isA
                 )}
               </div>
 
-              <CategorySelectField value={category} onChange={setCategory} myCategories={myCategories} />
+              <CategorySelectField companyId={companyId} value={category} onChange={setCategory} myCategories={myCategories} />
 
               <div className="space-y-2">
                 <label className="flex min-h-11 items-center gap-2 cursor-pointer select-none">

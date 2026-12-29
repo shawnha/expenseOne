@@ -2,6 +2,8 @@ import { db } from "@/lib/db";
 import { expenses, purchaseInvoiceLines, users } from "@/lib/db/schema";
 import { and, eq, isNull, lte, inArray } from "drizzle-orm";
 import { sendPushToAdmins, sendPushToUser } from "@/services/push.service";
+import { categoryKey } from "@/lib/category-slack";
+import { mutedCategoryKeys } from "./category-slack.service";
 import { notifySlackDirect, notifySlackText } from "@/services/slack.service";
 import { deriveInvoiceAmounts, invoiceDueDate } from "@/services/expense.service";
 import { autoMarkIssuedInvoices } from "@/services/purchase-invoice-auto.service";
@@ -66,6 +68,7 @@ export async function runInvoiceReminder() {
   // 건수가 아니라 줄 수가 실제 할 일의 크기다.
   const rows = await db
     .select({
+      category: expenses.category,
       expenseId: expenses.id,
       transactionDate: expenses.transactionDate,
       title: expenses.title,
@@ -103,7 +106,7 @@ export async function runInvoiceReminder() {
   const appUrl = process.env.NEXT_PUBLIC_APP_URL || "https://expenseone.vercel.app";
   const link = `${appUrl}/admin/purchase-invoice`;
   const push = buildReminderPush(stage, lines.length, total, dueDate);
-  const text = buildReminderSlackText(stage, lines, { appUrl, dueDate });
+
 
   /** 수동 실행(/api/cron/invoice-reminder) 결과로 어디로 갔는지 보이게. */
   const delivery: { slack: "dm" | "channel" | "none" } = { slack: "none" };
@@ -122,6 +125,14 @@ export async function runInvoiceReminder() {
   await Promise.allSettled([
     sendPush(),
     (async () => {
+      // 푸시와 독립적으로 Slack DM과 채널 대체 발송의 건수·합계까지 걸러낸다.
+      const muted = new Set(await mutedCategoryKeys());
+      const visible = lines.filter((_, i) => {
+        const category = rows[i].category;
+        return !muted.has(categoryKey(category));
+      });
+      if (!visible.length) return;
+      const text = buildReminderSlackText(stage, visible, { appUrl, dueDate });
       if (await notifySlackDirect(REMINDER_DM_EMAIL, text)) {
         delivery.slack = "dm";
         return;

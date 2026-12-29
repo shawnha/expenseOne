@@ -206,6 +206,7 @@ export async function notifyExpenseApproved(
   expenseId: string,
   expenseTitle: string,
   extra?: {
+    category: string;
     amount: number;
     approverName: string;
     submitterName: string;
@@ -240,6 +241,7 @@ export async function notifyExpenseApproved(
   if (extra) {
     sideEffects.push(
       notifySlackApproved({
+        category: extra.category,
         submitterEmail: extra.submitterEmail,
         submitterName: extra.submitterName,
         approverName: extra.approverName,
@@ -405,6 +407,7 @@ export async function notifyApprovalReverted(
   expenseId: string,
   expenseTitle: string,
   extra?: {
+    category: string;
     amount: number;
     submitterName: string;
     submitterEmail: string;
@@ -429,6 +432,7 @@ export async function notifyApprovalReverted(
   if (extra) {
     sideEffects.push(
       notifySlackApprovalReverted({
+        category: extra.category,
         submitterEmail: extra.submitterEmail,
         submitterName: extra.submitterName,
         title: expenseTitle,

@@ -1252,6 +1252,7 @@ export default function DepositRequestForm({ initialCompanies, myCategories = []
                 control={control}
                 render={({ field }) => (
                   <CategorySelectField
+                    companyId={companyId}
                     id="category"
                     value={field.value ?? ""}
                     onChange={field.onChange}

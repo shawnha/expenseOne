@@ -1,6 +1,8 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import { SharedCategoryOptions } from "./shared-category-options";
+import { CategorySlackControl } from "./category-slack-control";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { CATEGORY_OPTIONS } from "@/lib/validations/expense-form";
@@ -24,6 +26,7 @@ import { cn } from "@/lib/utils";
 // ---------------------------------------------------------------------------
 
 interface CategorySelectFieldProps {
+  companyId: string;
   id?: string;
   value: string;
   onChange: (value: string) => void;
@@ -47,6 +50,7 @@ export function isKnownCategory(value: string, myCategories: string[] = []): boo
 
 export function CategorySelectField({
   id,
+  companyId,
   value,
   onChange,
   myCategories = [],
@@ -166,14 +170,14 @@ export function CategorySelectField({
             }}
             className={pill(showCustom)}
           >
-            + 직접 입력
+            검색 · 직접 입력
           </button>
         </div>
 
         {showCustom && (
           <Input
             ref={inputRef}
-            placeholder="카테고리를 직접 입력하세요"
+            placeholder="법인 카테고리 검색 또는 새 이름 입력"
             value={value ?? ""}
             onChange={(e) => onChange(e.target.value)}
             aria-invalid={!!error}
@@ -182,6 +186,10 @@ export function CategorySelectField({
         )}
       </div>
 
+      {showCustom && companyId && (
+        <SharedCategoryOptions key={companyId} companyId={companyId} query={value ?? ""} select={select} />
+      )}
+      <CategorySlackControl category={value} />
       {error && <p className="text-xs text-[var(--apple-red)]">{error}</p>}
     </div>
   );

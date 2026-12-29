@@ -360,6 +360,7 @@ async function announceBundle(user: BatchUser, bundleId: string, category: strin
     .select({
       count: sql<number>`count(*)::int`,
       total: sql<number>`coalesce(sum(${expenses.amount}), 0)::bigint`,
+      categories: sql<string[]>`array_agg(distinct ${expenses.category})`,
       first: sql<string | null>`min(${expenses.transactionDate})::text`,
       last: sql<string | null>`max(${expenses.transactionDate})::text`,
     })
@@ -380,6 +381,7 @@ async function announceBundle(user: BatchUser, bundleId: string, category: strin
       count,
       total,
       category,
+      itemCategories: sum.categories,
       firstDate: sum?.first ?? null,
       lastDate: sum?.last ?? null,
       bundleUrl,

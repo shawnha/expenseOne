@@ -99,6 +99,7 @@ export async function POST(request: NextRequest, context: RouteContext) {
         })
       ),
       notifySlackRemainingPaymentRequest({
+        category: updated.category,
         submitterEmail: user.email,
         submitterName: user.name,
         title: updated.title,

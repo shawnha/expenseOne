@@ -438,6 +438,7 @@ function CorporateCardEditForm({
             {/* 카테고리 — 프리셋 + 내가 쓰던 것 + 직접 입력 */}
             <Controller name="category" control={control} render={({ field }) => (
               <CategorySelectField
+                companyId={companyId}
                 value={field.value ?? ""}
                 onChange={field.onChange}
                 myCategories={myCategories}
@@ -1079,6 +1080,7 @@ function DepositRequestEditForm({
             {/* 카테고리 — 프리셋 + 내가 쓰던 것 + 직접 입력 */}
             <Controller name="category" control={control} render={({ field }) => (
               <CategorySelectField
+                companyId={companyId}
                 value={field.value ?? ""}
                 onChange={field.onChange}
                 myCategories={myCategories}
