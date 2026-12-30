@@ -1,3 +1,4 @@
+import { companyPlansLink } from "@/lib/company-plans-link";
 import Link from "next/link";
 import { notFound, redirect } from "next/navigation";
 import { ChevronDown, ChevronLeft, ChevronRight, Search } from "lucide-react";
@@ -76,7 +77,7 @@ export async function SettlementReview({ params }: {
     <div className="flex max-w-5xl flex-col gap-4 sm:gap-5">
       <div>
         <h1 className="text-title3 text-[var(--apple-label)]">비용 목록</h1>
-        <div className="mt-3"><ExpenseReviewNavigation view="settlements" /></div>
+        <div className="mt-3"><ExpenseReviewNavigation view="settlements" plansHref={companyPlansLink(companies, companyId)} /></div>
       </div>
       <section aria-label="정산 확인" className="flex flex-col gap-4">
         {isAdmin && (
