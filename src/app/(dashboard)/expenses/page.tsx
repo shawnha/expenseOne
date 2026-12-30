@@ -1,3 +1,4 @@
+import { companyPlansLink } from "@/lib/company-plans-link";
 import Link from "next/link";
 import { notFound, redirect } from "next/navigation";
 import { Suspense } from "react";
@@ -184,7 +185,10 @@ export default async function ExpensesPage({ searchParams }: ExpensesPageProps) 
       </div>
 
       <Suspense fallback={null}>
-        {companyView ? <ExpenseReviewNavigation view="company" /> : <SettlementReviewLink userId={currentUserId} />}
+        {companyView ? <ExpenseReviewNavigation
+          view="company"
+          plansHref={companyPlansLink(companyOptions ?? [], resolvedParams.company, resolvedParams.search)}
+        /> : <SettlementReviewLink userId={currentUserId} />}
       </Suspense>
 
       {bundleId && <BundleHeader summary={bundleSummary} backHref={companyView ? "/expenses?view=company" : "/expenses"} />}
