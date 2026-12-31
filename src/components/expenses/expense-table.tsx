@@ -344,6 +344,7 @@ export function ExpenseTable({ expenses, showSubmitter = false, isAdmin = false,
             <input
               type="checkbox"
               checked={allApprovableSelected}
+              disabled={downloading || bulkApproving}
               onChange={toggleAll}
               className="size-4 accent-[var(--apple-blue)] cursor-pointer"
             />
@@ -391,6 +392,7 @@ export function ExpenseTable({ expenses, showSubmitter = false, isAdmin = false,
                     type="checkbox"
                     aria-label="전체 선택"
                     checked={allApprovableSelected}
+                    disabled={downloading || bulkApproving}
                     onChange={toggleAll}
                     className="size-4 accent-[var(--apple-blue)] cursor-pointer"
                   />
@@ -436,6 +438,7 @@ export function ExpenseTable({ expenses, showSubmitter = false, isAdmin = false,
                           type="checkbox"
                           aria-label={`${expense.title} 선택`}
                           checked={selectedIds.has(expense.id)}
+                          disabled={downloading || bulkApproving}
                           onChange={() => toggleOne(expense.id)}
                           className="size-4 accent-[var(--apple-blue)] cursor-pointer"
                         />

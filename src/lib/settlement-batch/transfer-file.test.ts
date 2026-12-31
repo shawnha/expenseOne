@@ -99,6 +99,18 @@ describe("선택한 브랜드 대량이체", () => {
     assert.equal(selectedTransferPlan([first], [pendingTransferPreview(first)], "x", "", true), null);
   });
 
+  it("같은 계좌로 보내는 정산과 발주도 선택한 요청별로 한 파일에 쓴다", async () => {
+    const rows = ["11월분 정산", "12월 발주"].map((title, i) => ({
+      ...second, id: String(i), title, brandName: title, amount: 100 + i,
+    }));
+    const plan = selectedTransferPlan(rows, rows.map(pendingTransferPreview), "x", "", true)!;
+    const file = XLSX.read(await buildTransferXls(plan, "회사"), { type: "buffer" });
+    const sheet = file.Sheets.Sheet1;
+    assert.equal(sheet["!ref"], "A1:H2");
+    assert.equal(sheet.B1.v, sheet.B2.v);
+    assert.deepEqual([sheet.C1.v, sheet.C2.v, sheet.H1.v, sheet.H2.v], [100, 101, "11월분 정산", "12월 발주"]);
+  });
+
   it("누락·중복·다른 법인·취소·정보 변경·선지급은 파일 전체를 보류한다", () => {
     for (const change of [{amount: 3}, {companyId: "y"}, {accountNumber: "111111111"}, {status: "CANCELLED"}, {revision: "2"}]) {
       assert.equal(selectedTransferPlan([first, {...second, ...change}], picked, "x", ""), null);
