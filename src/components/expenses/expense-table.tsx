@@ -14,7 +14,9 @@ import { SwipeableGroup, SwipeableRow, type SwipeAction } from "@/components/ui/
 import { getCategoryLabel, formatExpenseAmount, formatKRW } from "@/lib/utils/expense-utils";
 import { cn } from "@/lib/utils";
 import { toast } from "sonner";
-import { BellRing, Pencil, Trash2 } from "lucide-react";
+import { downloadTransfer } from "./download-transfer";
+import type { TransferPreview } from "@/lib/settlement-batch/selected-transfer";
+import { Download, BellRing, Pencil, Trash2 } from "lucide-react";
 import {
   Dialog,
   DialogContent,
@@ -32,6 +34,7 @@ import type { RemainingPaymentDateLabels } from "@/lib/db/remaining-payment-date
 import type { ExpenseType, ExpenseStatus } from "@/types";
 
 interface ExpenseRow {
+  transfer?: TransferPreview;
   id: string;
   type: ExpenseType;
   status: ExpenseStatus;
@@ -235,16 +238,37 @@ export function ExpenseTable({ expenses, showSubmitter = false, isAdmin = false,
     });
   }, [approvable]);
 
-  const selectedCount = useMemo(
-    () => expenses.filter((e) => selectedIds.has(e.id)).length,
-    [expenses, selectedIds],
-  );
-  const selectedTotal = useMemo(
-    () => expenses
-      .filter((e) => selectedIds.has(e.id))
-      .reduce((sum, e) => sum + (e.amount ?? 0), 0),
-    [expenses, selectedIds],
-  );
+  const selected = useMemo(() => approvable.filter(e => selectedIds.has(e.id)), [approvable, selectedIds]);
+  const selectedCount = selected.length;
+  const selectedTotal = selected.reduce((sum, e) => sum + e.amount, 0);
+  const [downloading, setDownloading] = useState(false);
+
+  async function exportSelected() {
+    if (!selectedCount || downloading || bulkApproving) return;
+    const problem = selected.find(e => e.bundle || !e.transfer || e.transfer.reason);
+    if (problem) {
+      const reason = problem.bundle ? "묶음을 열어 개별 요청을 선택하세요" : problem.transfer?.reason ?? "법인 정보 확인 필요";
+      toast.error(`${problem.title} · ${reason}. 해당 건을 제외하거나 수정해 주세요.`, { duration: 8000 });
+      return;
+    }
+    const first = selected[0].transfer!;
+    if (selected.some(e => e.transfer?.companyId !== first.companyId)) {
+      toast.error("한 번에 한 법인의 요청만 선택해 주세요.");
+      return;
+    }
+    setDownloading(true);
+    try {
+      await downloadTransfer({
+        scope: "pending", company: first.companyId, receiver: first.companyName.slice(0, 10),
+        selected: selected.map(e => ({ id: e.id, version: e.transfer!.version })),
+      }, `${first.companyName}_입금요청_${todayKST()}_${selectedCount}건_대량이체.xls`);
+      toast.success(`${selectedCount}건 대량이체 파일을 받았습니다. 승인과 송금은 별도입니다.`);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "파일 생성 실패");
+    } finally {
+      setDownloading(false);
+    }
+  }
 
   const handleBulkApprove = useCallback(async () => {
     if (selectedCount === 0 || bulkApproving) return;
@@ -255,7 +279,7 @@ export function ExpenseTable({ expenses, showSubmitter = false, isAdmin = false,
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           action: "approve",
-          expenseIds: Array.from(selectedIds),
+          expenseIds: selected.map(e => e.id),
           skipNotification: bulkSkipNotification,
         }),
       });
@@ -279,7 +303,7 @@ export function ExpenseTable({ expenses, showSubmitter = false, isAdmin = false,
     } finally {
       setBulkApproving(false);
     }
-  }, [selectedIds, selectedCount, bulkApproving, bulkSkipNotification, router]);
+  }, [selected, selectedCount, bulkApproving, bulkSkipNotification, router]);
 
   const handleAdminDelete = useCallback(async (expenseId: string, e: React.MouseEvent) => {
     e.stopPropagation();
@@ -315,7 +339,7 @@ export function ExpenseTable({ expenses, showSubmitter = false, isAdmin = false,
           deposit request is in SUBMITTED state on this page. Sticks to the
           top-left of the expense table area without taking over layout. */}
       {isAdmin && approvable.length > 0 && (
-        <div className="hidden lg:flex items-center justify-between glass px-4 py-2.5 mb-3 rounded-xl">
+        <div className="hidden lg:flex flex-wrap gap-2 items-center justify-between glass px-4 py-2.5 mb-3 rounded-xl">
           <label className="flex items-center gap-2 text-sm text-[var(--apple-label)] cursor-pointer select-none">
             <input
               type="checkbox"
@@ -332,19 +356,27 @@ export function ExpenseTable({ expenses, showSubmitter = false, isAdmin = false,
               )}
             </span>
           </label>
-          <button
-            type="button"
-            onClick={() => setBulkConfirmOpen(true)}
-            disabled={selectedCount === 0 || bulkApproving}
-            className={cn(
-              "px-4 py-1.5 rounded-full text-sm font-semibold transition-colors apple-press",
-              selectedCount === 0 || bulkApproving
-                ? "bg-[var(--apple-fill)] text-[var(--apple-tertiary-label)] cursor-not-allowed"
-                : "bg-[var(--apple-green)] text-white hover:bg-[color-mix(in_srgb,var(--apple-green)_85%,black)]",
-            )}
-          >
-            {bulkApproving ? "승인 중..." : `선택 일괄 승인${selectedCount > 0 ? ` (${selectedCount})` : ""}`}
-          </button>
+          <div className="ml-auto flex items-center gap-2">
+            <button type="button" onClick={exportSelected} disabled={!selectedCount || bulkApproving || downloading}
+              title="선택한 입금요청을 우리은행용 XLS로 저장합니다. 승인 또는 송금은 처리되지 않습니다."
+              className="inline-flex items-center gap-1.5 rounded-full bg-[var(--apple-blue)] px-4 py-1.5 text-sm font-semibold text-white disabled:opacity-40">
+              <Download className="size-4" aria-hidden="true" />
+              {downloading ? "생성 중…" : "대량이체 파일 (.xls)"}
+            </button>
+            <button
+              type="button"
+              onClick={() => setBulkConfirmOpen(true)}
+              disabled={selectedCount === 0 || bulkApproving || downloading}
+              className={cn(
+                "px-4 py-1.5 rounded-full text-sm font-semibold transition-colors apple-press",
+                selectedCount === 0 || bulkApproving
+                  ? "bg-[var(--apple-fill)] text-[var(--apple-tertiary-label)] cursor-not-allowed"
+                  : "bg-[var(--apple-green)] text-white hover:bg-[color-mix(in_srgb,var(--apple-green)_85%,black)]",
+              )}
+            >
+              {bulkApproving ? "승인 중..." : `선택 일괄 승인${selectedCount > 0 ? ` (${selectedCount})` : ""}`}
+            </button>
+          </div>
         </div>
       )}
 

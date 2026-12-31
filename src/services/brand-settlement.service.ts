@@ -356,7 +356,7 @@ export async function getSettlementTransferRows(filters: {
 
 // 화면과 다운로드에서 같은 월·대상 조건을 사용한다. 계획 자체는 송금하지 않고
 // 같은 법인에서 현재 연결된 입금요청만 포함한다. 요청별 한 행으로 중복을 막는다.
-export async function getSelectedTransferRows(month: string, scope: "registered" | "requests", ids: string[]) {
+export async function getSelectedTransferRows(month: string, scope: "registered" | "requests" | "pending", ids: string[]) {
   if (!ids.length) return [];
   const start = `${month}-01`;
   return rowsOf<TransferRow & { companyId: string; companyName: string; revision: string }>(await db.execute(sql`
@@ -369,7 +369,7 @@ export async function getSelectedTransferRows(month: string, scope: "registered"
       AND s.source_id = e.id AND s.company_id = e.company_id
     WHERE e.id IN (${sql.join(ids.map(id => sql`${id}::uuid`), sql`, `)})
       AND e.type = 'DEPOSIT_REQUEST' AND e.status IN ('APPROVED', 'SUBMITTED')
-      AND ${scope === "requests"
+      AND ${scope === "pending" ? sql`e.status = 'SUBMITTED'` : scope === "requests"
         ? sql`e.transaction_date >= ${start}::date AND e.transaction_date < ${start}::date + interval '1 month'`
         : sql`(s.period_month = ${start}::date OR (s.source_id IS NULL AND EXISTS (
           SELECT 1 FROM expenseone.plan_expense_links l

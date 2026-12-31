@@ -2,7 +2,7 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import * as XLSX from "xlsx";
-import { selectedTransferPlan, transferPreview } from "./selected-transfer";
+import { pendingTransferPreview, selectedTransferPlan, transferPreview } from "./selected-transfer";
 import { BANK_LIST } from "../banks";
 import { TRANSFER_BANK_CODES, TRANSFER_BANK_LABELS, buildTransferXls, planTransfer, type TransferSource } from "./transfer-file";
 
@@ -89,6 +89,14 @@ describe("선택한 브랜드 대량이체", () => {
     const sheet = book.Sheets.Sheet1;
     assert.equal(sheet["!ref"], "A1:H2");
     assert.deepEqual([sheet.A1.v, sheet.A2.v, sheet.B1.v, sheet.C1.v], ["우리은행", "기업은행", "03250270404013", 200]);
+  });
+
+  it("전체 비용 체크 건은 승인 대기만 허용하며 수취 정보가 바뀌면 중단한다", () => {
+    const chosen = [pendingTransferPreview(second)];
+    const exportRows = (row: typeof second) => selectedTransferPlan([first, row], chosen, "x", "", true);
+    assert.equal(exportRows(second)?.total, 200);
+    assert.equal(exportRows({ ...second, accountNumber: "1234567890" }), null);
+    assert.equal(selectedTransferPlan([first], [pendingTransferPreview(first)], "x", "", true), null);
   });
 
   it("누락·중복·다른 법인·취소·정보 변경·선지급은 파일 전체를 보류한다", () => {

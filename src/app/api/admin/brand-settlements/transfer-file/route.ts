@@ -97,27 +97,33 @@ const selectionSchema = z.object({
   selected: z.array(z.object({ id: z.uuid(), version: z.string().regex(/^[0-9a-f]{64}$/) })).min(1).max(300),
 });
 
+const exportSchema = z.union([
+  selectionSchema,
+  selectionSchema.omit({ month: true }).extend({ scope: z.literal("pending") }),
+]);
+
 // 계좌·금액은 서버가 다시 조회한다. 한 건이라도 바뀌거나 빠지면 부분 파일을 만들지 않는다.
 export async function POST(request: NextRequest) {
   try {
     const invalid = validateOrigin(request);
     if (invalid) return invalid;
     await requireAdmin();
-    const parsed = selectionSchema.safeParse(await request.json().catch(() => null));
+    const parsed = exportSchema.safeParse(await request.json().catch(() => null));
     if (!parsed.success) return errorResponse("VALIDATION_ERROR", "선택 내역과 통장 표시를 확인하세요.");
-    const { company, month, scope, receiver, selected } = parsed.data;
+    const { company, scope, receiver, selected } = parsed.data;
+    const month = parsed.data.scope === "pending" ? "" : parsed.data.month;
     const { getSelectedTransferRows } = await import("@/services/brand-settlement.service");
     const rows = await getSelectedTransferRows(month, scope, selected.map(i => i.id));
     const label = scope === "registered" ? "브랜드정산" : "입금요청";
     const prefix = scope === "registered" ? `브랜드${Number(month.slice(5))}월정산` : "";
-    const plan = selectedTransferPlan(rows, selected, company, prefix);
+    const plan = selectedTransferPlan(rows, selected, company, prefix, scope === "pending");
     if (!plan) return errorResponse("VALIDATION_ERROR", "선택 내역이 바뀌었습니다. 새로고침 후 계좌와 금액을 다시 확인해 주세요.");
     const bytes = await buildTransferXls(plan, receiver);
-    const filename = `${rows[0].companyName}_${month}_${label}_대량이체.xls`;
+    const filename = `${rows[0].companyName}_${month && month + "_"}${label}_대량이체.xls`;
     return new NextResponse(Buffer.from(bytes), { headers: {
       "Cache-Control": "private, no-store",
       "Content-Type": "application/vnd.ms-excel",
-      "Content-Disposition": `attachment; filename="transfer-${month}.xls"; filename*=UTF-8''${encodeURIComponent(filename)}`,
+      "Content-Disposition": `attachment; filename="transfer-${month || scope}.xls"; filename*=UTF-8''${encodeURIComponent(filename)}`,
     } });
   } catch (err) {
     return handleError(err);

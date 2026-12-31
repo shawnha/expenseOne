@@ -1,6 +1,7 @@
 "use client";
 
 import { createContext, useContext, useState, type ReactNode } from "react";
+import { downloadTransfer } from "./download-transfer";
 import { Download } from "lucide-react";
 import { formatKRW } from "@/lib/utils/expense-utils";
 import type { TransferPreview } from "@/lib/settlement-batch/selected-transfer";
@@ -71,21 +72,9 @@ export function SettlementTransferPanel({ items, month, scope, children }: {
     setBusy(true);
     setError("");
     try {
-      const res = await fetch("/api/admin/brand-settlements/transfer-file", {
-        method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ month, scope, company, receiver, selected: chosen.map(({ id, version }) => ({ id, version })) }),
-      });
-      if (!res.ok || !res.headers.get("content-type")?.includes("application/vnd.ms-excel")) {
-        const body = await res.json().catch(() => null);
-        throw new Error(body?.error?.message ?? "파일을 받지 못했습니다. 로그인 상태를 확인하세요.");
-      }
-      const link = document.createElement("a");
-      link.href = URL.createObjectURL(await res.blob());
-      link.download = `${chosen[0].companyName}_${month}_${scope === "registered" ? "브랜드정산" : "입금요청"}_대량이체.xls`;
-      document.body.append(link);
-      link.click();
-      link.remove();
-      setTimeout(() => URL.revokeObjectURL(link.href), 60000);
+      await downloadTransfer({
+        month, scope, company, receiver, selected: chosen.map(({ id, version }) => ({ id, version })),
+      }, `${chosen[0].companyName}_${month}_${scope === "registered" ? "브랜드정산" : "입금요청"}_대량이체.xls`);
     } catch (e) {
       setError(e instanceof Error ? e.message : "파일 생성 실패");
     } finally {

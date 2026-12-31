@@ -1,3 +1,4 @@
+import { pendingTransferPreview } from "@/lib/settlement-batch/selected-transfer";
 import Link from "next/link";
 import { redirect } from "next/navigation";
 import { Suspense } from "react";
@@ -91,6 +92,9 @@ async function getAdminExpensesData(searchParams: Record<string, string | string
 
   const toRow = (item: (typeof result.data)[number]) => ({
     id: item.id,
+    transfer: item.type === "DEPOSIT_REQUEST" && item.status === "SUBMITTED" && item.companyId && item.companyName
+      ? pendingTransferPreview({ ...item, companyId: item.companyId, companyName: item.companyName })
+      : undefined,
     type: item.type,
     status: item.status,
     title: item.title,
