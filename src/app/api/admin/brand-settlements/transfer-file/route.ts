@@ -1,8 +1,9 @@
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
-import { errorResponse, handleError, requireAdmin } from "@/lib/api-utils";
+import { errorResponse, handleError, requireAdmin, validateOrigin } from "@/lib/api-utils";
 import { settlementMonthSchema } from "@/lib/validations/brand-settlement";
 import { RECEIVER_TEXT_MAX, buildTransferXls, planTransfer } from "@/lib/settlement-batch/transfer-file";
+import { selectedTransferPlan } from "@/lib/settlement-batch/selected-transfer";
 import type { ExpenseStatus } from "@/types";
 
 // ---------------------------------------------------------------------------
@@ -25,7 +26,7 @@ const querySchema = z.object({
   receiver: z.string().trim().max(RECEIVER_TEXT_MAX).default(""),
   preview: z.literal("1").optional(),
   ids: z.string().max(300 * 37).optional()
-    .transform((v) => (v ? v.split(",").filter(Boolean) : undefined))
+    .transform((v) => (v === undefined ? undefined : v.split(",")))
     .pipe(z.array(z.uuid()).min(1).max(300).optional()),
 });
 
@@ -69,6 +70,9 @@ export async function GET(request: NextRequest) {
     const allowed: ExpenseStatus[] = include === "pending" ? ["APPROVED", "SUBMITTED"] : ["APPROVED"];
     const rows = picked ? all.filter((r) => picked.has(r.id)) : all.filter((r) => allowed.includes(r.status));
     const plan = planTransfer(rows, memoPrefix);
+    if (ids && (ids.length !== picked?.size || plan.lines.length !== ids.length)) {
+      return errorResponse("VALIDATION_ERROR", "선택한 정산 요청을 다시 확인해주세요.");
+    }
     if (plan.lines.length === 0) return errorResponse("NOT_FOUND", "파일에 넣을 정산 요청이 없습니다.");
 
     const bytes = await buildTransferXls(plan, receiver || target.name.slice(0, RECEIVER_TEXT_MAX));
@@ -80,6 +84,41 @@ export async function GET(request: NextRequest) {
         "Content-Disposition": `attachment; filename="settlement-transfer-${target.slug}-${month}.xls"; filename*=UTF-8''${encodeURIComponent(filename)}`,
       },
     });
+  } catch (err) {
+    return handleError(err);
+  }
+}
+
+const selectionSchema = z.object({
+  month: settlementMonthSchema,
+  company: z.uuid(),
+  scope: z.enum(["registered", "requests"]),
+  receiver: z.string().trim().min(1).max(RECEIVER_TEXT_MAX),
+  selected: z.array(z.object({ id: z.uuid(), version: z.string().regex(/^[0-9a-f]{64}$/) })).min(1).max(300),
+});
+
+// 계좌·금액은 서버가 다시 조회한다. 한 건이라도 바뀌거나 빠지면 부분 파일을 만들지 않는다.
+export async function POST(request: NextRequest) {
+  try {
+    const invalid = validateOrigin(request);
+    if (invalid) return invalid;
+    await requireAdmin();
+    const parsed = selectionSchema.safeParse(await request.json().catch(() => null));
+    if (!parsed.success) return errorResponse("VALIDATION_ERROR", "선택 내역과 통장 표시를 확인하세요.");
+    const { company, month, scope, receiver, selected } = parsed.data;
+    const { getSelectedTransferRows } = await import("@/services/brand-settlement.service");
+    const rows = await getSelectedTransferRows(month, scope, selected.map(i => i.id));
+    const label = scope === "registered" ? "브랜드정산" : "입금요청";
+    const prefix = scope === "registered" ? `브랜드${Number(month.slice(5))}월정산` : "";
+    const plan = selectedTransferPlan(rows, selected, company, prefix);
+    if (!plan) return errorResponse("VALIDATION_ERROR", "선택 내역이 바뀌었습니다. 새로고침 후 계좌와 금액을 다시 확인해 주세요.");
+    const bytes = await buildTransferXls(plan, receiver);
+    const filename = `${rows[0].companyName}_${month}_${label}_대량이체.xls`;
+    return new NextResponse(Buffer.from(bytes), { headers: {
+      "Cache-Control": "private, no-store",
+      "Content-Type": "application/vnd.ms-excel",
+      "Content-Disposition": `attachment; filename="transfer-${month}.xls"; filename*=UTF-8''${encodeURIComponent(filename)}`,
+    } });
   } catch (err) {
     return handleError(err);
   }

@@ -1,3 +1,4 @@
+import Link from "next/link";
 import { redirect } from "next/navigation";
 import { Suspense } from "react";
 import { ExpenseFilters } from "@/components/expenses/expense-filters";
@@ -140,6 +141,10 @@ export default async function AdminExpensesPage({ searchParams }: AdminExpensesP
             모든 팀원의 비용 내역을 조회하세요.
           </p>
         </div>
+        <Link href="/expenses?view=settlements" prefetch={false}
+          className="glass-input shrink-0 rounded-full px-3 py-2 text-sm font-medium text-[var(--apple-blue)]">
+          브랜드 정산 · 대량이체
+        </Link>
       </div>
 
       {bundleId && <BundleHeader summary={bundleSummary} backHref="/admin/expenses" />}
