@@ -118,7 +118,7 @@ function pickFiles(list: FileList | null, current: File[], max: number): { files
   return { files: next, error };
 }
 
-export default function SettlementBatchForm({ initialCompanies, myCategories }: { initialCompanies: Company[]; myCategories: string[] }) {
+export default function SettlementBatchForm({ initialCompanies, myCategories, isAdmin }: { isAdmin: boolean; initialCompanies: Company[]; myCategories: string[] }) {
   const [companyId, setCompanyId] = useState(initialCompanies.length === 1 ? initialCompanies[0].id : "");
   const [month, setMonth] = useState(previousMonthKST);
   const [category, setCategory] = useState("");
@@ -510,6 +510,12 @@ export default function SettlementBatchForm({ initialCompanies, myCategories }: 
         <p className="text-footnote text-[var(--apple-secondary-label)]">
           {active.length}건{doneCount > 0 && ` (완료 ${doneCount}건)`} · 합계 <span className="text-subheadline font-semibold tabular-nums text-[var(--apple-label)]">{formatKRW(total)}</span>
         </p>
+        {isAdmin && doneCount > 0 && !running && (
+          <Link href={`/expenses?view=settlements&company=${companyId}&month=${month}`} prefetch={false}
+            target="_blank" rel="noopener noreferrer" className="text-sm font-semibold text-[var(--apple-blue)]">
+            대량이체 대상 선택 ↗
+          </Link>
+        )}
         <Button type="button" onClick={() => submitAll()} disabled={!canSubmit} className="h-11 rounded-full px-6">
           {running ? <Loader2 className="animate-spin" aria-hidden="true" /> : <Send aria-hidden="true" />}
           {running ? "올리는 중…" : "제출"}

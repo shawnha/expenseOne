@@ -183,8 +183,9 @@ export async function getSettlementReview(userId: string, filters: {
   companyId?: string;
   search?: string;
   page: number;
+  limit?: number;
 }) {
-  const { month, companyId, search, page } = filters;
+  const { month, companyId, search, page, limit = PAGE_SIZE } = filters;
   const searchTerm = search ? `%${search.replace(/[%_\\]/g, "\\$&")}%` : undefined;
 
   const rows = rowsOf<SettlementRow>(await db.execute(sql`
@@ -221,7 +222,7 @@ export async function getSettlementReview(userId: string, filters: {
       SELECT *, count(*) OVER ()::int AS total FROM review
       ${searchTerm ? sql`WHERE brand_name ILIKE ${searchTerm} OR title ILIKE ${searchTerm}` : sql.empty()}
       ORDER BY planned_on NULLS LAST, brand_name, id
-      LIMIT ${PAGE_SIZE} OFFSET ${(page - 1) * PAGE_SIZE}
+      LIMIT ${limit} OFFSET ${(page - 1) * limit}
     )
     SELECT p.id, p.source_type, p.company_name, p.brand_name, p.title,
            p.planned_on::text, p.expected_amount, p.total, COALESCE(r.requests, '[]'::jsonb) AS requests
@@ -248,7 +249,7 @@ export async function getSettlementReview(userId: string, filters: {
     ORDER BY p.planned_on NULLS LAST, p.brand_name, p.id
   `));
   const total = rows[0]?.total ?? 0;
-  return { rows, total, totalPages: Math.ceil(total / PAGE_SIZE) };
+  return { rows, total, totalPages: Math.ceil(total / limit) };
 }
 
 // ---------------------------------------------------------------------------
@@ -350,5 +351,35 @@ export async function getSettlementTransferRows(filters: {
       AND s.period_month = ${`${filters.month}-01`}::date
       AND e.status IN (${sql.join(filters.statuses.map((s) => sql`${s}::expenseone.expense_status`), sql`, `)})
     ORDER BY s.brand_name, e.created_at, e.id
+  `));
+}
+
+// 화면과 다운로드에서 같은 월·대상 조건을 사용한다. 계획 자체는 송금하지 않고
+// 같은 법인에서 현재 연결된 입금요청만 포함한다. 요청별 한 행으로 중복을 막는다.
+export async function getSelectedTransferRows(month: string, scope: "registered" | "requests" | "pending", ids: string[]) {
+  if (!ids.length) return [];
+  const start = `${month}-01`;
+  return rowsOf<TransferRow & { companyId: string; companyName: string; revision: string }>(await db.execute(sql`
+    SELECT e.id, e.company_id AS "companyId", c.name AS "companyName",
+      coalesce(s.brand_name, e.title) AS "brandName", e.title, e.status, e.amount, e.currency,
+      e.is_pre_paid AS "isPrePaid", e.bank_name AS "bankName", e.account_holder AS "accountHolder",
+      e.account_number AS "accountNumber", s.biz_no AS "bizNo", e.updated_at::text AS revision
+    FROM expenseone.expenses e JOIN expenseone.companies c ON c.id = e.company_id
+    LEFT JOIN expenseone.brand_settlement_subjects s ON s.source_type = 'REQUEST'
+      AND s.source_id = e.id AND s.company_id = e.company_id
+    WHERE e.id IN (${sql.join(ids.map(id => sql`${id}::uuid`), sql`, `)})
+      AND e.type = 'DEPOSIT_REQUEST' AND e.status IN ('APPROVED', 'SUBMITTED')
+      AND ${scope === "pending" ? sql`e.status = 'SUBMITTED'` : scope === "requests"
+        ? sql`e.transaction_date >= ${start}::date AND e.transaction_date < ${start}::date + interval '1 month'`
+        : sql`(s.period_month = ${start}::date OR (s.source_id IS NULL AND EXISTS (
+          SELECT 1 FROM expenseone.plan_expense_links l
+          JOIN expenseone.cost_plans p ON p.id = l.plan_id AND p.company_id = l.company_id
+            AND p.deleted_at IS NULL AND p.status <> 'CANCELLED'
+          JOIN expenseone.plan_projects j ON j.id = p.project_id AND j.deleted_at IS NULL
+          JOIN expenseone.brand_settlement_subjects ps ON ps.source_type = 'PLAN'
+            AND ps.source_id = p.id AND ps.company_id = p.company_id AND ps.period_month = ${start}::date
+          WHERE l.expense_id = e.id AND l.company_id = e.company_id AND l.unlinked_at IS NULL
+        )))`}
+    ORDER BY e.id
   `));
 }

@@ -1,12 +1,12 @@
 import { getActiveCompanies } from "@/services/company.service";
-import { getAuthUser } from "@/lib/supabase/cached";
+import { getCachedCurrentUser } from "@/lib/supabase/cached";
 import { getMyCustomCategories } from "@/services/category.service";
 import SettlementBatchForm from "./settlement-batch-form";
 
 export const dynamic = "force-dynamic";
 
 export default async function SettlementBatchPage() {
-  const authUser = await getAuthUser();
+  const authUser = await getCachedCurrentUser();
   const [companies, myCategories] = await Promise.all([
     getActiveCompanies(),
     authUser ? getMyCustomCategories(authUser.id) : Promise.resolve<string[]>([]),
@@ -17,5 +17,5 @@ export default async function SettlementBatchPage() {
     slug: c.slug,
     currency: c.currency ?? "KRW",
   }));
-  return <SettlementBatchForm initialCompanies={serialized} myCategories={myCategories} />;
+  return <SettlementBatchForm isAdmin={authUser?.role === "ADMIN"} initialCompanies={serialized} myCategories={myCategories} />;
 }

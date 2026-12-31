@@ -1,157 +1,130 @@
 "use client";
 
-import { useEffect, useState } from "react";
-import { Download, Loader2 } from "lucide-react";
+import { createContext, useContext, useState, type ReactNode } from "react";
+import { downloadTransfer } from "./download-transfer";
+import { Download } from "lucide-react";
 import { formatKRW } from "@/lib/utils/expense-utils";
+import type { TransferPreview } from "@/lib/settlement-batch/selected-transfer";
 
-type Item = {
-  id: string;
-  brandName: string;
-  status: "APPROVED" | "SUBMITTED";
-  amount: number;
-  currency: string;
-  bankName: string | null;
-  bankLabel: string | null;
-  accountHolder: string | null;
-  accountTail: string | null;
-  reason: string | null;
+type Selection = {
+  items: Map<string, TransferPreview>;
+  selected: Set<string>;
+  company?: string;
+  busy: boolean;
+  toggle: (id: string) => void;
 };
-type Loaded = { key: string; items: Item[] | null; message: string; selected: Set<string> };
 
-const RECEIVER_MAX = 10;
-const MAX_IDS = 300;
-const statusLabel: Record<Item["status"], string> = { SUBMITTED: "승인 대기", APPROVED: "승인" };
-const statusStyle: Record<Item["status"], string> = { SUBMITTED: "glass-badge-orange", APPROVED: "glass-badge-green" };
+const TransferContext = createContext<Selection | null>(null);
 
-export function SettlementTransferPanel({ companyId, companyName, month }: {
-  companyId: string | null; companyName: string | null; month: string;
+export function TransferCheck({ id }: { id: string }) {
+  const ctx = useContext(TransferContext);
+  const item = ctx?.items.get(id);
+  if (!ctx || !item) return null;
+  const other = !!ctx.company && ctx.company !== item.companyId;
+  const reason = item.reason || (other ? "다른 법인은 따로 선택하세요" : "");
+  return (
+    <label className="flex min-h-11 shrink-0 items-center justify-center px-3" title={reason || item.title}>
+      <input className="size-5 accent-[var(--apple-blue)]" type="checkbox"
+        checked={ctx.selected.has(id)} disabled={ctx.busy || !!reason}
+        aria-label={`${item.title} 대량이체 선택 ${reason}`} onChange={() => ctx.toggle(id)} />
+    </label>
+  );
+}
+
+export function TransferInfo({ id }: { id: string }) {
+  const item = useContext(TransferContext)?.items.get(id);
+  if (!item) return null;
+  return <span className={`block text-xs ${item.reason ? "text-[var(--apple-red)]" : "text-[var(--apple-secondary-label)]"}`}>
+    {item.reason ?? `${item.bank} ···${item.tail} · ${item.holder}`}
+  </span>;
+}
+
+export function SettlementTransferPanel({ items, month, scope, children }: {
+  items: TransferPreview[]; month: string; scope: "registered" | "requests"; children: ReactNode;
 }) {
-  const [receiver, setReceiver] = useState(() => (companyName ?? "").slice(0, RECEIVER_MAX));
-  const [loaded, setLoaded] = useState<Loaded | null>(null);
+  const [selected, setSelected] = useState(new Set<string>());
+  const [receiver, setReceiver] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const [review, setReview] = useState(false);
+  const byId = new Map(items.map(i => [i.id, i]));
+  const chosen = items.filter(i => selected.has(i.id));
+  const eligible = items.filter(i => !i.reason);
+  const company = chosen[0]?.companyId ?? (new Set(eligible.map(i => i.companyId)).size === 1 ? eligible[0]?.companyId : undefined);
+  const available = eligible.filter(i => i.companyId === company);
+  const total = chosen.reduce((sum, i) => sum + i.amount, 0);
+  const pending = chosen.filter(i => i.status === "SUBMITTED").length;
 
-  const key = companyId ? `${companyId}|${month}` : "";
-
-  useEffect(() => {
-    if (!companyId) return;
-    const controller = new AbortController();
-    const k = `${companyId}|${month}`;
-    fetch(`/api/admin/brand-settlements/transfer-file?${new URLSearchParams({ month, company: companyId }).toString()}&preview=1`, { cache: "no-store", signal: controller.signal })
-      .then(async (res) => {
-        const body = await res.json().catch(() => null);
-        if (!res.ok || !body?.data?.items) throw new Error(body?.error?.message ?? "목록을 불러오지 못했습니다.");
-        const items = body.data.items as Item[];
-        setLoaded({ key: k, items, message: "", selected: new Set(items.filter((i) => !i.reason).map((i) => i.id)) });
-      })
-      .catch((e) => {
-        if (controller.signal.aborted) return;
-        setLoaded({ key: k, items: null, message: e instanceof Error ? e.message : "목록을 불러오지 못했습니다.", selected: new Set() });
-      });
-    return () => controller.abort();
-  }, [companyId, month]);
-
-  if (!companyId) {
-    return <p className="glass px-4 py-3 text-sm text-[var(--apple-secondary-label)]">법인을 고르면 대량이체 파일을 받을 수 있어요.</p>;
+  function change(ids: Set<string>) {
+    setSelected(ids);
+    setError("");
+    setReview(false);
+    if (!ids.size) setReceiver("");
+    else if (!selected.size) setReceiver(byId.get([...ids][0])!.companyName.slice(0, 10));
+  }
+  function toggle(id: string) {
+    const next = new Set(selected);
+    if (!next.delete(id)) next.add(id);
+    change(next);
+  }
+  async function download() {
+    if (!company || busy || !chosen.length || !receiver.trim()) return;
+    setBusy(true);
+    setError("");
+    try {
+      await downloadTransfer({
+        month, scope, company, receiver, selected: chosen.map(({ id, version }) => ({ id, version })),
+      }, `${chosen[0].companyName}_${month}_${scope === "registered" ? "브랜드정산" : "입금요청"}_대량이체.xls`);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "파일 생성 실패");
+    } finally {
+      setBusy(false);
+    }
   }
 
-  const current = loaded && loaded.key === key ? loaded : null;
-  const items = current?.items ?? null;
-  const state: "loading" | "error" | "ready" = !current ? "loading" : items ? "ready" : "error";
-  const selected = current?.selected ?? new Set<string>();
-  const selectable = (items ?? []).filter((i) => !i.reason);
-  const chosen = selectable.filter((i) => selected.has(i.id));
-  const total = chosen.reduce((sum, i) => sum + i.amount, 0);
-  const allChecked = selectable.length > 0 && chosen.length === selectable.length;
-  const someChecked = chosen.length > 0 && !allChecked;
-  const overLimit = chosen.length > MAX_IDS;
-  const canDownload = state === "ready" && chosen.length > 0 && !overLimit;
-
-  const setSelected = (ids: string[]) =>
-    setLoaded((prev) => (prev && prev.key === key ? { ...prev, selected: new Set(ids) } : prev));
-  const toggle = (id: string) =>
-    setSelected(selected.has(id) ? chosen.filter((i) => i.id !== id).map((i) => i.id) : [...chosen.map((i) => i.id), id]);
-  const approvedIds = selectable.filter((i) => i.status === "APPROVED").map((i) => i.id);
-  const onlyApproved = approvedIds.length > 0 && chosen.length === approvedIds.length && chosen.every((i) => i.status === "APPROVED");
-
-  const href = canDownload
-    ? `/api/admin/brand-settlements/transfer-file?${new URLSearchParams({ month, company: companyId, receiver: receiver.trim() }).toString()}&ids=${chosen.map((i) => i.id).join(",")}`
-    : "";
-
   return (
-    <section aria-label="대량이체 파일" className="glass space-y-3 p-4 sm:p-5">
-      <h2 className="text-subheadline font-semibold text-[var(--apple-label)]">대량이체 파일</h2>
-
-      <label className="grid gap-1.5 text-footnote font-medium text-[var(--apple-secondary-label)] sm:max-w-xs">
-        받는분 통장표시
-        <input value={receiver} maxLength={RECEIVER_MAX} onChange={(e) => setReceiver(e.target.value)}
-          className="h-11 w-full rounded-xl border border-[var(--glass-border)] bg-[var(--glass-bg-subtle)] px-3 text-base font-normal text-[var(--apple-label)] outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 md:text-sm" />
-      </label>
-
-      <div aria-live="polite">
-        {state === "loading" && <p className="flex items-center gap-1.5 text-sm text-[var(--apple-secondary-label)]"><Loader2 className="size-4 animate-spin" aria-hidden="true" />확인하는 중…</p>}
-        {state === "error" && <p className="text-sm text-[var(--apple-red)]">{current?.message}</p>}
-        {state === "ready" && items && items.length === 0 && <p className="text-sm text-[var(--apple-secondary-label)]">이 달에 받을 수 있는 정산 요청이 없어요.</p>}
-      </div>
-
-      {state === "ready" && items && items.length > 0 && (
-        <>
-          <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-            <label className="flex min-h-11 cursor-pointer items-center gap-2.5 text-sm font-medium text-[var(--apple-label)]">
-              <input type="checkbox" checked={allChecked} disabled={selectable.length === 0}
-                ref={(el) => { if (el) el.indeterminate = someChecked; }}
-                onChange={() => setSelected(allChecked ? [] : selectable.map((i) => i.id))}
-                className="size-5 shrink-0 accent-[var(--apple-blue)]" />
-              전체 선택
-            </label>
-            {approvedIds.length > 0 && (
-              <button type="button" aria-pressed={onlyApproved} onClick={() => setSelected(approvedIds)}
-                className={`inline-flex h-11 items-center rounded-full px-4 text-sm font-medium apple-press ${onlyApproved ? "bg-[var(--apple-blue)] text-white" : "bg-[var(--apple-tertiary-system-fill)] text-[var(--apple-secondary-label)]"}`}>
-                승인만
-              </button>
-            )}
+    <TransferContext.Provider value={{ items: byId, selected, company, busy, toggle }}>
+      {items.length > 0 && (
+        <section aria-label="대량이체" className="glass space-y-2 p-3 text-sm sm:p-4"
+          style={chosen.length ? { position: "sticky", top: 0, zIndex: 20, background: "var(--apple-bg)", maxHeight: "70dvh", overflowY: "auto" } : undefined}>
+          <div className="flex flex-wrap items-center gap-3">
+            <strong aria-live="polite" className="mr-auto tabular-nums">대량이체 · {chosen.length}건 · {formatKRW(total)}</strong>
+            {company && available.length > 0 && <>
+              <button type="button" disabled={busy} onClick={() => change(new Set(available.map(i => i.id)))}>전체 선택</button>
+              <button type="button" disabled={busy || !available.some(i => i.status === "APPROVED")}
+                className="disabled:opacity-40" onClick={() => change(new Set(available.filter(i => i.status === "APPROVED").map(i => i.id)))}>승인만 선택</button>
+            </>}
+            {!!chosen.length && <button type="button" disabled={busy} onClick={() => change(new Set())}>선택 해제</button>}
+            <button type="button" disabled={busy || !chosen.length || chosen.length > 300} aria-expanded={review}
+              className="min-h-9 rounded-full bg-[var(--apple-blue)] px-4 font-semibold text-white disabled:opacity-40"
+              onClick={() => setReview(!review)}>{review ? "접기" : "선택 건 대량이체"}</button>
           </div>
-
-          <ul className="divide-y divide-[var(--glass-border)] rounded-xl border border-[var(--glass-border)]">
-            {items.map((item) => {
-              const disabled = !!item.reason;
-              const bank = item.bankLabel ?? item.bankName;
-              return (
-                <li key={item.id}>
-                  <label className={`flex min-h-11 items-start gap-3 px-3 py-2.5 ${disabled ? "cursor-not-allowed opacity-70" : "cursor-pointer"}`}>
-                    <input type="checkbox" disabled={disabled} checked={!disabled && selected.has(item.id)} onChange={() => toggle(item.id)}
-                      className="mt-0.5 size-5 shrink-0 accent-[var(--apple-blue)]" />
-                    <span className="min-w-0 flex-1">
-                      <span className="flex flex-wrap items-center gap-x-2 gap-y-1">
-                        <span className="min-w-0 break-words text-sm font-medium text-[var(--apple-label)]">{item.brandName}</span>
-                        <span className={`glass-badge shrink-0 ${statusStyle[item.status]}`}>{statusLabel[item.status]}</span>
-                      </span>
-                      <span className="mt-0.5 block break-words text-footnote text-[var(--apple-secondary-label)]">
-                        {[bank, item.accountHolder, item.accountTail ? `···${item.accountTail}` : null].filter(Boolean).join(" · ") || "계좌 정보 없음"}
-                      </span>
-                      {item.reason && <span className="mt-0.5 block text-footnote text-[var(--apple-red)]">{item.reason}</span>}
-                    </span>
-                    <span className="shrink-0 text-sm font-medium tabular-nums text-[var(--apple-label)]">{formatKRW(item.amount)}</span>
-                  </label>
-                </li>
-              );
-            })}
-          </ul>
-        </>
+          <p className="text-xs text-[var(--apple-secondary-label)]">
+            {chosen.length > 300 ? "한 번에 300건까지 선택하세요." : chosen.length ? `${chosen[0].companyName} · ${month}` : "아래에서 이체할 요청을 선택하세요."}
+            {" "}현재 페이지에서 한 법인씩 우리은행 업로드 파일을 만듭니다.
+          </p>
+          {pending > 0 && <p className="text-[var(--apple-orange)]">승인 대기 {pending}건이 포함됩니다. 승인 여부와 기존 이체 내역을 확인하세요.</p>}
+          {review && !!chosen.length && <>
+            <ul className="max-h-56 divide-y divide-[var(--apple-separator)] overflow-y-auto">
+              {chosen.map(i => <li key={i.id} className="flex items-center justify-between gap-2 py-2">
+                <div>{i.title} · {i.status === "APPROVED" ? "승인" : "승인 대기"}<TransferInfo id={i.id} /></div>
+                <strong className="shrink-0 tabular-nums">{formatKRW(i.amount)}</strong>
+              </li>)}
+            </ul>
+            <div className="flex flex-wrap items-center gap-3">
+              <label>받는 분 통장 표시 <input className="glass-input h-10 w-40 rounded-lg px-2" maxLength={10}
+                value={receiver} disabled={busy} onChange={e => setReceiver(e.target.value)} /></label>
+              <button type="button" onClick={download} disabled={busy || !receiver.trim() || chosen.length > 300}
+                className="inline-flex min-h-10 items-center gap-1.5 rounded-full bg-[var(--apple-blue)] px-4 text-white disabled:opacity-40">
+                <Download className="size-4" />{busy ? "생성 중…" : `${chosen.length}건 파일 받기 (.xls)`}
+              </button>
+            </div>
+            <p className="text-xs text-[var(--apple-secondary-label)]">파일을 받아도 승인이나 송금은 처리되지 않습니다.</p>
+            {error && <p role="alert" className="text-[var(--apple-red)]">{error}</p>}
+          </>}
+        </section>
       )}
-
-      <div className="flex flex-wrap items-center gap-3">
-        <p className="w-full text-sm font-medium tabular-nums text-[var(--apple-label)]">고른 {chosen.length}건 · 합계 {formatKRW(total)}</p>
-        {overLimit && <p className="w-full text-footnote text-[var(--apple-red)]">한 번에 {MAX_IDS}건까지 받을 수 있어요.</p>}
-        {canDownload ? (
-          <a href={href} className="inline-flex h-11 items-center gap-1.5 rounded-full bg-[var(--apple-blue)] px-5 text-sm font-medium text-white apple-press">
-            <Download className="size-4" aria-hidden="true" />고른 {chosen.length}건 파일 받기
-          </a>
-        ) : (
-          <span aria-disabled="true" className="inline-flex h-11 items-center gap-1.5 rounded-full bg-[var(--apple-tertiary-system-fill)] px-5 text-sm font-medium text-[var(--apple-secondary-label)]">
-            <Download className="size-4" aria-hidden="true" />고른 {chosen.length}건 파일 받기
-          </span>
-        )}
-        <p className="text-footnote text-[var(--apple-secondary-label)]">은행 업로드 파일은 머리글 없이, 은행은 이름으로 들어가요.</p>
-      </div>
-    </section>
+      {children}
+    </TransferContext.Provider>
   );
 }

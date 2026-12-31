@@ -4,12 +4,13 @@ import { ChevronDown, ChevronLeft, ChevronRight, Search } from "lucide-react";
 import { z } from "zod";
 import { getCurrentUser } from "@/lib/api-utils";
 import { getExpenses } from "@/services/expense.service";
-import { getSettlementCompanies, getSettlementReview, type SettlementRequest } from "@/services/brand-settlement.service";
+import { getSettlementCompanies, getSettlementReview, getSelectedTransferRows, type SettlementRequest } from "@/services/brand-settlement.service";
 import { ExpenseReviewNavigation, SettlementTab } from "@/components/expenses/settlement-review-link";
 import { Pagination } from "@/components/expenses/pagination";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { SettlementTransferPanel } from "@/components/expenses/settlement-transfer-panel";
+import { transferPreview } from "@/lib/settlement-batch/selected-transfer";
+import { SettlementTransferPanel, TransferCheck, TransferInfo } from "@/components/expenses/settlement-transfer-panel";
 import { formatExpenseAmount, formatKRW } from "@/lib/utils/expense-utils";
 import { prePaidSplit } from "@/lib/utils/pre-paid";
 import { DOCUMENT_TYPE_OPTIONS } from "@/lib/validations/expense-form";
@@ -59,16 +60,24 @@ export async function SettlementReview({ params }: {
   const requests = showRequests
     ? await getExpenses({
         type: "DEPOSIT_REQUEST", company: company?.slug, search: search || undefined,
-        startDate: `${month}-01`, endDate: `${month}-${lastDay}`, page, limit: 20,
+        startDate: `${month}-01`, endDate: `${month}-${lastDay}`, page, limit: 100,
       }, viewer.id, viewer.role, false)
     : null;
-  const review = showRequests ? null : await getSettlementReview(viewer.id, { month, companyId, search, page });
+  const review = showRequests ? null : await getSettlementReview(viewer.id, { month, companyId, search, page, limit: isAdmin ? 100 : 20 });
   const total = requests?.meta.total ?? review?.total ?? 0;
   const totalPages = requests?.meta.totalPages ?? review?.totalPages ?? 0;
 
-  const href = (scope: "requests" | "registered", targetMonth = month) => {
+  const scope = showRequests ? "requests" : "registered";
+  const visible = requests?.data ?? review?.rows.flatMap(row => row.requests) ?? [];
+  const ids = [...new Set(visible.map(r => r.id))];
+  const transferRows = isAdmin ? await getSelectedTransferRows(month, scope, ids) : [];
+  const previews = new Map(transferRows.map(r => [r.id, transferPreview(r)]));
+  const items = ids.flatMap(id => previews.get(id) ?? []);
+
+  const href = (scope: "requests" | "registered", targetMonth = month, keepSearch = true) => {
     const query = new URLSearchParams({ view: "settlements", scope, month: targetMonth });
     if (companyId) query.set("company", companyId);
+    if (keepSearch && search) query.set("search", search);
     return `/expenses?${query}`;
   };
 
@@ -82,7 +91,7 @@ export async function SettlementReview({ params }: {
         {isAdmin && (
           <nav aria-label="정산 조회 범위" className="flex w-fit max-w-full gap-1 rounded-full bg-[var(--apple-tertiary-system-fill)] p-1">
             <SettlementTab href={href("registered")} active={!showRequests}>브랜드 정산</SettlementTab>
-            <SettlementTab href={href("requests")} active={showRequests}>전체 입금요청</SettlementTab>
+            <SettlementTab href={href("requests", showRequests || params.month ? month : currentSettlementMonth())} active={showRequests}>전체 입금요청</SettlementTab>
           </nav>
         )}
         <nav aria-label="월 이동" className="flex items-center gap-2">
@@ -123,31 +132,33 @@ export async function SettlementReview({ params }: {
             <Search aria-hidden="true" />조회
           </Button>
         </form>
-        {isAdmin && !showRequests && (
-          <SettlementTransferPanel key={companyId ?? "none"} companyId={companyId ?? null} companyName={company?.name ?? null} month={month} />
-        )}
-        <div className="flex flex-wrap items-center justify-between gap-2 text-sm text-[var(--apple-secondary-label)]">
-          <p>{showRequests ? "입금요청" : "정산 대상"} <span className="font-semibold tabular-nums text-[var(--apple-label)]">{total}건</span></p>
-          {showRequests && search ? (
-            <Link href={href("requests")} className="text-sm font-medium text-[var(--apple-blue)]">해당 월 입금요청 전체</Link>
+        <SettlementTransferPanel
+          key={JSON.stringify([scope, companyId, month, page, search, items.map(i => i.version)])}
+          items={items} month={month} scope={scope}
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2 text-sm text-[var(--apple-secondary-label)]">
+            <p>{showRequests ? "입금요청" : "정산 대상"} <span className="font-semibold tabular-nums text-[var(--apple-label)]">{total}건</span></p>
+            {showRequests && search ? (
+              <Link href={href("requests", month, false)} className="text-sm font-medium text-[var(--apple-blue)]">해당 월 입금요청 전체</Link>
+            ) : (
+              <p className="text-xs">실제 송금은 이체 내역에서 확인해 주세요.</p>
+            )}
+          </div>
+          {requests ? (
+            requests.data.length > 0
+              ? <RequestList requests={requests.data} />
+              : <p className="glass px-4 py-9 text-center text-sm text-[var(--apple-secondary-label)]">이 조건의 입금요청이 없습니다.</p>
+          ) : review && review.rows.length > 0 ? (
+            <div className="glass divide-y divide-[var(--apple-separator)]">
+              {review.rows.map((row) => <SettlementRow key={`${row.source_type}:${row.id}`} row={row} isAdmin={isAdmin} />)}
+            </div>
           ) : (
-            <p className="text-xs">실제 송금은 이체 내역에서 확인해 주세요.</p>
+            <div className="glass space-y-1 px-4 py-9 text-center text-sm text-[var(--apple-secondary-label)]">
+              <p>이 조건으로 등록된 정산 대상이 없습니다.</p>
+              {isAdmin && <p>정산으로 등록하지 않은 건은 <Link className="text-[var(--apple-blue)]" href={href("requests", showRequests || params.month ? month : currentSettlementMonth())}>전체 입금요청에서 선택해 대량이체</Link>할 수 있습니다.</p>}
+            </div>
           )}
-        </div>
-        {requests ? (
-          requests.data.length > 0
-            ? <RequestList requests={requests.data} />
-            : <p className="glass px-4 py-9 text-center text-sm text-[var(--apple-secondary-label)]">이 조건의 입금요청이 없습니다.</p>
-        ) : review && review.rows.length > 0 ? (
-          <div className="glass divide-y divide-[var(--apple-separator)]">
-            {review.rows.map((row) => <SettlementRow key={`${row.source_type}:${row.id}`} row={row} isAdmin={isAdmin} />)}
-          </div>
-        ) : (
-          <div className="glass space-y-1 px-4 py-9 text-center text-sm text-[var(--apple-secondary-label)]">
-            <p>이 조건으로 등록된 정산 대상이 없습니다.</p>
-            {isAdmin && <p>입금요청 또는 비용계획 상세에서 정산 대상으로 등록할 수 있습니다.</p>}
-          </div>
-        )}
+        </SettlementTransferPanel>
         <Pagination page={page} totalPages={totalPages} total={total} />
       </section>
     </div>
@@ -158,9 +169,10 @@ function RequestList({ requests }: { requests: Awaited<ReturnType<typeof getExpe
   return (
     <ul className="glass divide-y divide-[var(--apple-separator)]">
       {requests.map((request) => (
-        <li key={request.id}>
+        <li key={request.id} className="flex">
+          <TransferCheck id={request.id} />
           <Link href={`/expenses/${request.id}`} prefetch={false}
-            className="grid grid-cols-[minmax(0,1fr)_auto] items-start gap-x-4 gap-y-1 px-4 py-3.5 hover:bg-[var(--apple-tertiary-system-fill)] sm:px-5">
+            className="grid min-w-0 flex-1 grid-cols-[minmax(0,1fr)_auto] items-start gap-x-4 gap-y-1 px-4 py-3.5 hover:bg-[var(--apple-tertiary-system-fill)] sm:px-5">
             <span className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
               <span className={`glass-badge shrink-0 ${statusStyle[request.status]}`}>{statuses[request.status]}</span>
               <span className="min-w-0 break-words text-sm font-semibold text-[var(--apple-label)]">{request.title}</span>
@@ -169,6 +181,7 @@ function RequestList({ requests }: { requests: Awaited<ReturnType<typeof getExpe
               {formatExpenseAmount(request.amount, request.currency, request.amountOriginal)}
             </span>
             <span className="col-span-2 text-xs text-[var(--apple-secondary-label)]">
+              <TransferInfo id={request.id} />
               {[request.companyName, request.submitter?.name, formatDate(request.transactionDate)].filter(Boolean).join(" · ")}
             </span>
           </Link>
@@ -189,44 +202,57 @@ function SettlementRow({ row, isAdmin }: { row: ReviewRow; isAdmin: boolean }) {
     : row.requests[0] && formatExpenseAmount(row.requests[0].amount, row.requests[0].currency, row.requests[0].amountOriginal);
 
   return (
-    <details className="group">
-      <summary className="flex cursor-pointer list-none items-start justify-between gap-3 px-4 py-3.5 sm:items-center sm:px-5 [&::-webkit-details-marker]:hidden">
-        <div className="min-w-0">
-          <div className="flex flex-wrap items-center gap-1.5 text-xs text-[var(--apple-secondary-label)]">
-            <span>{row.company_name}</span>
-            <span className={`glass-badge ${active.length > 0 ? "glass-badge-gray" : "glass-badge-orange"}`}>{requestSummary}</span>
+    <div className="flex">
+    {active.length === 1 && <TransferCheck id={active[0].id} />}
+      <details className="group min-w-0 flex-1">
+        <summary className="flex cursor-pointer list-none items-start justify-between gap-3 px-4 py-3.5 sm:items-center sm:px-5 [&::-webkit-details-marker]:hidden">
+          <div className="min-w-0">
+            <div className="flex flex-wrap items-center gap-1.5 text-xs text-[var(--apple-secondary-label)]">
+              <span>{row.company_name}</span>
+              <span className={`glass-badge ${active.length > 0 ? "glass-badge-gray" : "glass-badge-orange"}`}>{requestSummary}</span>
+            </div>
+            {isAdmin && active.length > 1 && <span className="text-xs text-[var(--apple-blue)]">펼쳐서 요청별 선택</span>}
+            <p className="mt-1 break-words text-sm font-semibold text-[var(--apple-label)]">{row.brand_name}</p>
+            <p className="mt-0.5 break-words text-xs text-[var(--apple-secondary-label)]">{row.title}</p>
+            {active.length === 1 && <TransferInfo id={active[0].id} />}
           </div>
-          <p className="mt-1 break-words text-sm font-semibold text-[var(--apple-label)]">{row.brand_name}</p>
-          <p className="mt-0.5 break-words text-xs text-[var(--apple-secondary-label)]">{row.title}</p>
+          <div className="flex shrink-0 items-center gap-1.5 text-right">
+            <div className="text-sm font-semibold tabular-nums text-[var(--apple-label)]">
+              {amount}
+              <span className="block text-xs font-normal text-[var(--apple-secondary-label)]">{row.source_type === "PLAN" ? "지급 예정액" : "요청액"}</span>
+            </div>
+            <ChevronDown aria-hidden="true" className="size-4 text-[var(--apple-secondary-label)] transition-transform group-open:rotate-180 motion-reduce:transition-none" />
+          </div>
+        </summary>
+        <div className="space-y-3 border-t border-[var(--apple-separator)] px-4 py-4 text-sm sm:px-5">
+          {row.source_type === "PLAN" && (
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <p className="text-[var(--apple-secondary-label)]">
+                {row.planned_on && `지급 예정일 ${formatDate(row.planned_on)} · `}
+                현재 요청 합계 <span className="font-medium text-[var(--apple-label)]">{formatKRW(requestedAmount)}</span>
+                {row.expected_amount !== null && requestedAmount !== row.expected_amount && (
+                  <span className="inline-block"> · 예정액과 차이 {formatKRW(requestedAmount - row.expected_amount)}</span>
+                )}
+              </p>
+              {isAdmin && <Link href={`/plans/${row.id}`} className="text-[var(--apple-blue)]">비용계획 열기</Link>}
+            </div>
+          )}
+          {row.requests.length > 0 && (
+            <ul className="divide-y divide-[var(--apple-separator)]">
+              {row.requests.map((request) => (
+                <li key={request.id} className="flex">
+                  {active.length > 1 && <TransferCheck id={request.id} />}
+                  <div className="min-w-0 flex-1">
+                    <RequestSummary request={request} isAdmin={isAdmin} />
+                    {active.length > 1 && <TransferInfo id={request.id} />}
+                  </div>
+                </li>
+              ))}
+            </ul>
+          )}
         </div>
-        <div className="flex shrink-0 items-center gap-1.5 text-right">
-          <div className="text-sm font-semibold tabular-nums text-[var(--apple-label)]">
-            {amount}
-            <span className="block text-xs font-normal text-[var(--apple-secondary-label)]">{row.source_type === "PLAN" ? "지급 예정액" : "요청액"}</span>
-          </div>
-          <ChevronDown aria-hidden="true" className="size-4 text-[var(--apple-secondary-label)] transition-transform group-open:rotate-180 motion-reduce:transition-none" />
-        </div>
-      </summary>
-      <div className="space-y-3 border-t border-[var(--apple-separator)] px-4 py-4 text-sm sm:px-5">
-        {row.source_type === "PLAN" && (
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <p className="text-[var(--apple-secondary-label)]">
-              {row.planned_on && `지급 예정일 ${formatDate(row.planned_on)} · `}
-              현재 요청 합계 <span className="font-medium text-[var(--apple-label)]">{formatKRW(requestedAmount)}</span>
-              {row.expected_amount !== null && requestedAmount !== row.expected_amount && (
-                <span className="inline-block"> · 예정액과 차이 {formatKRW(requestedAmount - row.expected_amount)}</span>
-              )}
-            </p>
-            {isAdmin && <Link href={`/plans/${row.id}`} className="text-[var(--apple-blue)]">비용계획 열기</Link>}
-          </div>
-        )}
-        {row.requests.length > 0 && (
-          <ul className="divide-y divide-[var(--apple-separator)]">
-            {row.requests.map((request) => <RequestSummary key={request.id} request={request} isAdmin={isAdmin} />)}
-          </ul>
-        )}
-      </div>
-    </details>
+      </details>
+    </div>
   );
 }
 
@@ -237,7 +263,7 @@ function RequestSummary({ request, isAdmin }: { request: SettlementRequest; isAd
     : request.remainingPaymentRequested ? "잔금 요청" : "잔금 요청 전";
 
   return (
-    <li className="space-y-1.5 py-2 text-[var(--apple-secondary-label)]">
+    <div className="space-y-1.5 py-2 text-[var(--apple-secondary-label)]">
       <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
         <div className="flex flex-wrap items-center gap-2">
           <span className={`glass-badge ${statusStyle[request.status]}`}>{statuses[request.status]}</span>
@@ -250,6 +276,6 @@ function RequestSummary({ request, isAdmin }: { request: SettlementRequest; isAd
       <p>{request.submitterName} · {request.dueDate ? `입금 기일 ${formatDate(request.dueDate)}` : "입금 기일 없음"}</p>
       {split && <p>선지급 {formatKRW(split.prePaidAmount)} · 잔금 {formatKRW(split.remainingAmount)} · {remaining}</p>}
       <p>{evidence.length ? `증빙 ${evidence.map((option) => option.label).join(", ")}` : "등록된 증빙 없음"}</p>
-    </li>
+    </div>
   );
 }
